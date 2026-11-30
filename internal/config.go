@@ -85,7 +85,7 @@ func LoadConfig() Config {
 	if err != nil {
 		return cfg
 	}
-	json.Unmarshal(data, &cfg)
+	_ = json.Unmarshal(data, &cfg) // fichier corrompu = config par défaut
 	return cfg
 }
 

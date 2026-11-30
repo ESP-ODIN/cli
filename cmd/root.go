@@ -11,7 +11,7 @@ import (
 var rootCmd = &cobra.Command{
 	Use:   "odin",
 	Short: "Odin — package manager d'agents IA",
-	Long: ui.StyleMuted.Render("  ᚩ  ") + ui.StyleAccent.Render("ODIN") + "\n" + ui.StyleMuted.Render(ui.Tagline),
+	Long:  ui.StyleMuted.Render("  ᚩ  ") + ui.StyleAccent.Render("ODIN") + "\n" + ui.StyleMuted.Render(ui.Tagline),
 }
 
 func Execute() {

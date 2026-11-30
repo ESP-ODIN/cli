@@ -23,7 +23,7 @@ func TestSearchPackages_MapsResults(t *testing.T) {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		gotQuery = r.URL.Query().Get("q")
-		w.Write([]byte(`{"count":1,"data":[{
+		_, _ = w.Write([]byte(`{"count":1,"data":[{
 			"id":"0b6e7d1e-6f43-4c39-9b8f-4d1e0e3d6c11",
 			"name":"changelog-agent","category":"dev","agent_type":"cli","runtime":"python",
 			"description":"Génère un changelog","is_official_pick":true,"downloads_count":42,
@@ -54,7 +54,7 @@ func TestSearchPackages_EmptyQueryHasNoParam(t *testing.T) {
 		if r.URL.RawQuery != "" {
 			t.Errorf("expected no query string, got %q", r.URL.RawQuery)
 		}
-		w.Write([]byte(`{"count":0,"data":[]}`))
+		_, _ = w.Write([]byte(`{"count":0,"data":[]}`))
 	})
 
 	agents, err := SearchPackages("")
@@ -77,7 +77,7 @@ func TestSearchPackages_Errors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			withRegistry(t, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
-				w.Write([]byte(tc.body))
+				_, _ = w.Write([]byte(tc.body))
 			})
 			_, err := SearchPackages("x")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

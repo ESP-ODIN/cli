@@ -1,0 +1,28 @@
+#!/bin/sh
+# Bloque le push si le lint, go vet ou un test unitaire échoue.
+# Activation (une seule fois par clone) : make hooks
+# Contournable avec `git push --no-verify` : la CI GitHub reste la vraie barrière.
+
+if command -v golangci-lint >/dev/null 2>&1; then
+	echo "pre-push: golangci-lint..."
+	if ! golangci-lint run ./...; then
+		echo "pre-push: le lint a échoué, push annulé."
+		exit 1
+	fi
+else
+	echo "pre-push: golangci-lint absent, lint ignoré (voir docs/PIPELINE.md)."
+fi
+
+echo "pre-push: go vet + tests unitaires..."
+
+if ! go vet ./...; then
+	echo "pre-push: go vet a échoué, push annulé."
+	exit 1
+fi
+
+if ! go test -race -count=1 ./...; then
+	echo "pre-push: des tests ont échoué, push annulé."
+	exit 1
+fi
+
+echo "pre-push: tout est vert."

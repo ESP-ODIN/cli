@@ -61,7 +61,7 @@ var installCmd = &cobra.Command{
 		if agent.Repo != "" {
 			agentDir := internal.AgentDir(agent.Name)
 			err = ui.RunWithSpinner("Cloning agent repository...", func() error {
-				os.RemoveAll(agentDir)
+				_ = os.RemoveAll(agentDir) // repart d'un dossier vide, absent = OK
 				cmd := exec.Command("git", "clone", "--depth=1",
 					"https://github.com/"+agent.Repo+".git", agentDir)
 				cmd.Stdout = nil
