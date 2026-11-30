@@ -110,7 +110,7 @@ func LoadRegistry() Registry {
 		return Registry{Agents: make(map[string]Agent)}
 	}
 	var reg Registry
-	json.Unmarshal(data, &reg)
+	_ = json.Unmarshal(data, &reg) // fichier corrompu = registry vide
 	if reg.Agents == nil {
 		reg.Agents = make(map[string]Agent)
 	}
@@ -120,7 +120,9 @@ func LoadRegistry() Registry {
 // SaveRegistry writes the registry to disk.
 func SaveRegistry(reg Registry) error {
 	path := getRegistryPath()
-	os.MkdirAll(filepath.Dir(path), 0755)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(reg, "", "  ")
 	if err != nil {
 		return err
@@ -135,7 +137,7 @@ func doGet(path string) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("impossible de contacter le registry : %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, resp.StatusCode, fmt.Errorf("read error: %w", err)
@@ -192,7 +194,7 @@ func FetchPackage(name, version string) (Agent, error) {
 
 	if status == http.StatusNotFound {
 		var apiErr cliErrorResponse
-		json.Unmarshal(body, &apiErr)
+		_ = json.Unmarshal(body, &apiErr) // corps non JSON = code vide, géré par le switch
 		switch apiErr.Code {
 		case "PACKAGE_NOT_FOUND":
 			return Agent{}, fmt.Errorf("agent '%s' introuvable dans le registry", name)
@@ -297,13 +299,13 @@ func FetchManifestFromGitHub(ownerRepo string) (Agent, error) {
 		}
 
 		if resp.StatusCode == 404 {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			continue
 		}
 
 		var agent Agent
 		_, decodeErr := toml.NewDecoder(resp.Body).Decode(&agent)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if decodeErr != nil {
 			return Agent{}, fmt.Errorf("invalid %s in %s: %w", filename, ownerRepo, decodeErr)
 		}
@@ -325,10 +327,10 @@ func fetchEntrypoint(ownerRepo, filename string) string {
 	if err != nil || resp.StatusCode != 200 {
 		return ""
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var raw map[string]interface{}
-	toml.NewDecoder(resp.Body).Decode(&raw)
+	_, _ = toml.NewDecoder(resp.Body).Decode(&raw) // manifest illisible = pas d'entrypoint
 	if v, ok := raw["entrypoint"].(string); ok {
 		return v
 	}

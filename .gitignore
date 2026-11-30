@@ -13,3 +13,9 @@ odin
 
 # macOS
 .DS_Store
+
+# Variables d'environnement (secrets) : ne jamais commiter
+.env
+.env.*
+!.env.example
+!.env.exemple

@@ -17,13 +17,15 @@ func LoadKeys() map[string]string {
 		return make(map[string]string)
 	}
 	var keys map[string]string
-	json.Unmarshal(data, &keys)
+	_ = json.Unmarshal(data, &keys) // fichier corrompu = aucune clé
 	return keys
 }
 
 func SaveKeys(keys map[string]string) error {
 	path := getKeysPath()
-	os.MkdirAll(filepath.Dir(path), 0755)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(keys, "", "  ")
 	if err != nil {
 		return err

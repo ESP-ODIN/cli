@@ -179,6 +179,18 @@ make docker-dev   # monte le source, rebuild à chaque modif .go
 
 ---
 
+## CI/CD
+
+Chaque pull request est vérifiée automatiquement par GitHub Actions
+(`.github/workflows/ci.yml`) :
+
+- **lint** : `golangci-lint` (config commune à tous les repos Go dans `.golangci.yml`) ;
+- **test** : `go build`, `go vet` et tous les tests unitaires (`go test -race`).
+
+Le merge dans `main` n'est possible que si ces checks sont verts. En local :
+`make lint`, `make test`, et `make hooks` (une fois) pour que chaque `git push` lance
+les mêmes contrôles. Détails dans [docs/PIPELINE.md](docs/PIPELINE.md).
+
 ## Récents changements
 
 ### Gestion des clés API (`internal/keys.go`)

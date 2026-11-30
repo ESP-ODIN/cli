@@ -126,7 +126,7 @@ func TestRunAgent_InjectsLLMOnlyWhenDeclared(t *testing.T) {
 	t.Setenv(internal.OpenRouterKeyName, "")
 
 	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"models":[{"name":"qwen3:8b"}]}`))
+		_, _ = w.Write([]byte(`{"models":[{"name":"qwen3:8b"}]}`))
 	}))
 	t.Cleanup(ollama.Close)
 

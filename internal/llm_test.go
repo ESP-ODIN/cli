@@ -21,7 +21,7 @@ func fakeOllama(t *testing.T, models ...string) *httptest.Server {
 		for _, m := range models {
 			parts = append(parts, `{"name":"`+m+`"}`)
 		}
-		w.Write([]byte(`{"models":[` + strings.Join(parts, ",") + `]}`))
+		_, _ = w.Write([]byte(`{"models":[` + strings.Join(parts, ",") + `]}`))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
