@@ -1,0 +1,246 @@
+package cmd
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/ESP-ODIN/cli/internal"
+	"github.com/ESP-ODIN/cli/ui"
+	"github.com/spf13/cobra"
+)
+
+var (
+	configProvider  string
+	configModel     string
+	configOllamaURL string
+)
+
+var configCmd = &cobra.Command{
+	Use:   "config",
+	Short: "Configure le CLI (LLM utilisé par les agents…)",
+}
+
+var configLLMCmd = &cobra.Command{
+	Use:   "llm",
+	Short: "Choisit le LLM injecté dans les agents (Ollama local ou OpenRouter)",
+	Long: "Choisit le LLM fourni aux agents qui déclarent `llm = true`.\n" +
+		"Sans option, la configuration est interactive.\n\n" +
+		"Le fournisseur choisi est essayé en premier ; l'autre sert de secours\n" +
+		"s'il est utilisable (Ollama démarré avec le modèle, ou clé OpenRouter).",
+	Example: "  odin config llm\n" +
+		"  odin config llm --provider ollama --model qwen3:8b\n" +
+		"  odin config llm --provider openrouter --model openrouter/auto",
+	Args: cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		if err := configureLLM(); err != nil {
+			ui.Blank()
+			ui.PrintError(err.Error())
+			ui.Blank()
+			os.Exit(1)
+		}
+	},
+}
+
+func configureLLM() error {
+	cfg := internal.LoadConfig()
+	llm := cfg.LLM
+	if llm == nil {
+		llm = &internal.LLMConfig{}
+	}
+
+	if configProvider != "" {
+		if err := applyLLMFlags(llm); err != nil {
+			return err
+		}
+	} else if err := promptLLMConfig(llm); err != nil {
+		return err
+	}
+
+	cfg.LLM = llm
+	if err := internal.SaveConfig(cfg); err != nil {
+		return fmt.Errorf("sauvegarde de la configuration : %w", err)
+	}
+	ui.PrintSuccess("Configuration LLM enregistrée (" + internal.ConfigPath() + ")")
+	ui.Blank()
+	return nil
+}
+
+var configShowCmd = &cobra.Command{
+	Use:   "show",
+	Short: "Affiche la configuration actuelle",
+	Args:  cobra.NoArgs,
+	Run: func(cmd *cobra.Command, args []string) {
+		llm := internal.LoadConfig().LLM
+		ui.Blank()
+		if llm == nil || llm.Provider == "" {
+			fmt.Println(ui.StyleMuted.Render("  Aucun LLM configuré. Lancez : odin config llm"))
+			ui.Blank()
+			return
+		}
+		row := func(k, v string) {
+			fmt.Printf("  %s %s\n", ui.StyleMuted.Render(fmt.Sprintf("%-20s", k)), v)
+		}
+		row("Fournisseur", ui.StyleAccent.Render(llm.Provider))
+		row("Ollama URL", llm.OllamaURL())
+		row("Ollama modèle", llm.OllamaModel())
+		row("OpenRouter modèle", llm.OpenRouterModel())
+		if hasOpenRouterKey(internal.LoadKeys()) {
+			row("OpenRouter clé", "enregistrée")
+		} else {
+			row("OpenRouter clé", ui.StyleMuted.Render("absente"))
+		}
+
+		ui.Blank()
+		env, warn, err := internal.ResolveLLM(llm, internal.LoadKeys())
+		if err != nil {
+			printLLMError(err)
+			return
+		}
+		if warn != "" {
+			ui.PrintWarning(warn)
+		}
+		ui.PrintSuccess(fmt.Sprintf("Prêt : %s / %s", env.Provider, env.Model))
+		ui.Blank()
+	},
+}
+
+// applyLLMFlags configures the LLM from command-line flags (no prompts).
+func applyLLMFlags(llm *internal.LLMConfig) error {
+	switch configProvider {
+	case internal.ProviderOllama:
+		if configModel != "" {
+			llm.Ollama.Model = configModel
+		}
+		if configOllamaURL != "" {
+			llm.Ollama.URL = configOllamaURL
+		}
+	case internal.ProviderOpenRouter:
+		if configModel != "" {
+			llm.OpenRouter.Model = configModel
+		}
+		if !hasOpenRouterKey(internal.LoadKeys()) {
+			ui.PrintWarning("Aucune clé " + internal.OpenRouterKeyName + " : lancez `odin config llm` sans option pour la saisir.")
+		}
+	default:
+		return fmt.Errorf("fournisseur inconnu %q (attendu : %s ou %s)",
+			configProvider, internal.ProviderOllama, internal.ProviderOpenRouter)
+	}
+	llm.Provider = configProvider
+	return nil
+}
+
+// promptLLMConfig walks the user through the LLM configuration.
+func promptLLMConfig(llm *internal.LLMConfig) error {
+	in := bufio.NewReader(os.Stdin)
+	keys := internal.LoadKeys()
+
+	ui.Blank()
+	fmt.Println("  " + ui.StyleHeader.Render("Configuration du LLM utilisé par les agents"))
+	ui.Blank()
+	fmt.Println("  1) " + ui.StyleAccent.Render("Local (Ollama)") + ui.StyleMuted.Render("  gratuit, sans quota, tourne sur votre machine"))
+	fmt.Println("  2) " + ui.StyleAccent.Render("OpenRouter") + ui.StyleMuted.Render("      modèles cloud, nécessite une clé API"))
+	ui.Blank()
+
+	def := "1"
+	if llm.Provider == internal.ProviderOpenRouter {
+		def = "2"
+	}
+	switch ask(in, "Fournisseur", def) {
+	case "1":
+		llm.Provider = internal.ProviderOllama
+	case "2":
+		llm.Provider = internal.ProviderOpenRouter
+	default:
+		return fmt.Errorf("choix invalide (1 ou 2)")
+	}
+	ui.Blank()
+
+	var err error
+	if llm.Provider == internal.ProviderOllama {
+		promptOllama(in, llm)
+		ui.Blank()
+		fmt.Println(ui.StyleMuted.Render("  OpenRouter peut servir de secours si Ollama est indisponible."))
+		err = promptOpenRouterKey(in, keys, false)
+	} else {
+		if err = promptOpenRouterKey(in, keys, true); err == nil {
+			llm.OpenRouter.Model = ask(in, "Modèle OpenRouter", llm.OpenRouterModel())
+		}
+	}
+	ui.Blank()
+	return err
+}
+
+func promptOllama(in *bufio.Reader, llm *internal.LLMConfig) {
+	url := llm.OllamaURL()
+	models, err := internal.OllamaModels(url)
+	if err != nil {
+		ui.PrintWarning("Ollama ne répond pas sur " + url + ".")
+		fmt.Println(ui.StyleMuted.Render("    Installez-le (https://ollama.com/download) puis lancez : ollama serve"))
+	} else if len(models) > 0 {
+		ui.PrintSuccess("Ollama détecté sur " + url)
+		fmt.Println(ui.StyleMuted.Render("    Modèles installés : " + strings.Join(models, ", ")))
+	} else {
+		ui.PrintSuccess("Ollama détecté sur " + url + " (aucun modèle installé)")
+	}
+	ui.Blank()
+
+	llm.Ollama.Model = ask(in, "Modèle Ollama", llm.OllamaModel())
+	if err == nil && !internal.HasOllamaModel(models, llm.Ollama.Model) {
+		ui.PrintWarning("Modèle non téléchargé. Lancez : ollama pull " + llm.Ollama.Model)
+	}
+}
+
+// promptOpenRouterKey asks for the OpenRouter key unless one is already
+// saved. With required=false an empty answer skips it.
+func promptOpenRouterKey(in *bufio.Reader, keys map[string]string, required bool) error {
+	if hasOpenRouterKey(keys) {
+		fmt.Printf("  %s %s\n", ui.StyleMuted.Render(internal.OpenRouterKeyName+":"), ui.StyleMuted.Render("(déjà enregistrée)"))
+		return nil
+	}
+	label := internal.OpenRouterKeyName
+	if !required {
+		label += " (Entrée pour ignorer)"
+	} else {
+		fmt.Println(ui.StyleMuted.Render("  Créez une clé sur https://openrouter.ai/keys"))
+	}
+	key := ask(in, label, "")
+	if key == "" {
+		if required {
+			return fmt.Errorf("une clé OpenRouter est nécessaire pour ce fournisseur")
+		}
+		return nil
+	}
+	keys[internal.OpenRouterKeyName] = key
+	if err := internal.SaveKeys(keys); err != nil {
+		return fmt.Errorf("sauvegarde de la clé : %w", err)
+	}
+	return nil
+}
+
+func hasOpenRouterKey(keys map[string]string) bool {
+	return keys[internal.OpenRouterKeyName] != "" || os.Getenv(internal.OpenRouterKeyName) != ""
+}
+
+// ask prints a prompt and returns the trimmed answer, or def when empty.
+func ask(in *bufio.Reader, label, def string) string {
+	if def != "" {
+		fmt.Printf("  %s %s ", ui.StyleAccent.Render(label), ui.StyleMuted.Render("["+def+"] :"))
+	} else {
+		fmt.Printf("  %s ", ui.StyleAccent.Render(label+" :"))
+	}
+	line, _ := in.ReadString('\n')
+	if v := strings.TrimSpace(line); v != "" {
+		return v
+	}
+	return def
+}
+
+func init() {
+	configLLMCmd.Flags().StringVar(&configProvider, "provider", "", "ollama ou openrouter (désactive le mode interactif)")
+	configLLMCmd.Flags().StringVar(&configModel, "model", "", "modèle à utiliser pour ce fournisseur")
+	configLLMCmd.Flags().StringVar(&configOllamaURL, "ollama-url", "", "URL du serveur Ollama (défaut "+internal.DefaultOllamaURL+")")
+	configCmd.AddCommand(configLLMCmd, configShowCmd)
+	rootCmd.AddCommand(configCmd)
+}

@@ -53,10 +53,21 @@ Exécute un agent installé depuis ton répertoire de travail courant. Les clés
 - stdin/stdout/stderr sont branchés directement : les agents interactifs ou longs fonctionnent normalement.
 - Le code de sortie de l'agent est propagé (`odin run ... && ...` fonctionne).
 - Si une clé déclarée dans `requires` n'est ni dans `~/.odin/keys.json` ni dans l'environnement, le run est refusé.
+- Si l'agent déclare `llm = true`, le LLM configuré avec `odin config llm` lui est injecté (voir [LLM des agents](#llm-des-agents)).
 
 ```sh
 odin run commit-helper
 odin run commit-helper --dry-run
+```
+
+### `odin config llm`
+Choisit le LLM fourni aux agents qui déclarent `llm = true` : **Ollama** (local, gratuit, sans quota) ou **OpenRouter** (cloud, clé API). Interactif par défaut ; la config est stockée dans `~/.odin/config.json`, la clé OpenRouter dans `~/.odin/keys.json`.
+
+```sh
+odin config llm                                       # interactif
+odin config llm --provider ollama --model qwen3:8b    # sans prompt
+odin config llm --provider openrouter --model openrouter/auto
+odin config show                                      # config + état (Ollama joignable, modèle présent…)
 ```
 
 ### `odin version`
@@ -108,6 +119,43 @@ version     = "1.0.0"
 description = "Génère des messages de commit à partir du git diff"
 entrypoint  = "python3 agent.py"
 requires    = ["OPENAI_API_KEY"]
+llm         = true   # optionnel : demande à odin d'injecter un LLM
+```
+
+## LLM des agents
+
+Un agent qui déclare `llm = true` ne choisit pas son modèle : `odin run` lui fournit un endpoint **compatible OpenAI** via ces variables :
+
+| Variable | Ollama | OpenRouter |
+|---|---|---|
+| `ODIN_LLM_PROVIDER` | `ollama` | `openrouter` |
+| `ODIN_LLM_BASE_URL` | `http://localhost:11434/v1` | `https://openrouter.ai/api/v1` |
+| `ODIN_LLM_API_KEY` | `ollama` (ignorée) | clé OpenRouter |
+| `ODIN_LLM_MODEL` | ex. `qwen3:8b` | ex. `openrouter/auto` |
+
+Côté agent (Python) :
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(base_url=os.environ["ODIN_LLM_BASE_URL"], api_key=os.environ["ODIN_LLM_API_KEY"])
+resp = client.chat.completions.create(
+    model=os.environ["ODIN_LLM_MODEL"],
+    messages=[{"role": "user", "content": "Bonjour"}],
+)
+print(resp.choices[0].message.content)
+```
+
+**Résolution à chaque run :** le fournisseur configuré est essayé en premier, l'autre sert de secours s'il est utilisable (avec un avertissement). Ollama est utilisable s'il répond et que le modèle est téléchargé ; OpenRouter, si une clé `OPENROUTER_API_KEY` est enregistrée ou exportée. Sinon le run est refusé avec la commande à lancer (`ollama serve`, `ollama pull <modèle>`, `odin config llm`).
+
+**Démarrage rapide en local :**
+
+```sh
+brew install ollama        # ou https://ollama.com/download
+ollama serve               # si pas déjà lancé
+ollama pull qwen3:8b       # ~5 Go, une fois ; qwen3:4b pour 8 Go de RAM
+odin config llm --provider ollama --model qwen3:8b
 ```
 
 ---
