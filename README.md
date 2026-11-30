@@ -27,10 +27,11 @@ odin search changelog
 ```
 
 ### `odin install <nom>`
-Installe un agent depuis le registry. Clone le repo de l'agent dans `~/.odin/agents/<nom>/`, installe ses dépendances Python si besoin, et demande les clés API requises.
+Installe un agent depuis le registry : clone son repo, **affiche les permissions qu'il demande et attend ton accord**, demande les clés API requises, puis construit son image isolée (si Docker tourne ; sinon au premier `run`). Refuser ne modifie rien.
 
 ```sh
 odin install commit-helper
+odin install -y commit-helper   # accepte les permissions sans confirmation (CI, scripts)
 ```
 
 **Option** : installer directement depuis un repo GitHub (bypass registry) :
@@ -47,17 +48,21 @@ odin list
 ```
 
 ### `odin run <nom> [args...]`
-Exécute un agent installé depuis ton répertoire de travail courant. Les clés API sauvegardées sont injectées automatiquement comme variables d'environnement, ainsi que `ODIN_AGENT_NAME` et `ODIN_AGENT_DIR`.
+Exécute un agent installé **dans son bac à sable** (conteneur Docker construit par odin), depuis ton répertoire de travail courant. Voir [Isolation des agents](#isolation-des-agents).
 
 - Tout ce qui suit le nom de l'agent (y compris les flags) est transmis tel quel à l'agent.
 - stdin/stdout/stderr sont branchés directement : les agents interactifs ou longs fonctionnent normalement.
 - Le code de sortie de l'agent est propagé (`odin run ... && ...` fonctionne).
-- Si une clé déclarée dans `requires` n'est ni dans `~/.odin/keys.json` ni dans l'environnement, le run est refusé.
+- Seules les clés déclarées dans `requires` sont transmises, et uniquement depuis `~/.odin/keys.json` (jamais depuis les variables du shell) ; s'il en manque une, le run est refusé.
+- Le run est refusé depuis un dossier trop large ou sensible (`/`, le home ou un de ses parents, `~/.ssh`, `~/.odin`…) : place-toi dans le dossier du projet.
 - Si l'agent déclare `llm = true`, le LLM configuré avec `odin config llm` lui est injecté (voir [LLM des agents](#llm-des-agents)).
+- Sans Docker, le run est refusé : il n'y a pas de repli silencieux hors du bac à sable.
+- Les flags d'odin se placent **avant** le nom de l'agent. `--unsafe-native` exécute l'agent directement sur la machine, sans isolation (débogage uniquement ; les dépendances de l'agent doivent alors être installées à la main).
 
 ```sh
 odin run commit-helper
 odin run commit-helper --dry-run
+odin run --unsafe-native changelog-agent    # débogage : hors bac à sable
 ```
 
 ### `odin config llm`
@@ -86,15 +91,18 @@ odin install commit-helper
   → appel backend : GET /agents/commit-helper
   → récupère le champ "repo" (ex: ESP-ODIN/commit-helper)
   → fetch odin.toml depuis GitHub (raw)
-  → clone le repo dans ~/.odin/agents/commit-helper/
-  → pip install -r requirements.txt si présent
+  → clone le repo (à côté, tant que l'utilisateur n'a pas accepté)
+  → affiche les permissions demandées → accord de l'utilisateur
+  → installe dans ~/.odin/agents/commit-helper/
   → demande les clés API manquantes → stockées dans ~/.odin/keys.json
+  → construit l'image isolée odin-agent/commit-helper:<hash>
 
 odin run commit-helper
-  → lit ~/.odin/registry.json pour trouver l'entrypoint
-  → résout le script de l'entrypoint en chemin absolu dans ~/.odin/agents/<nom>/
-  → exécute depuis le cwd de l'utilisateur, en streamant stdin/stdout/stderr
-  → injecte les clés de ~/.odin/keys.json en variables d'env
+  → lit le manifest de l'agent (entrypoint, permissions, secrets, LLM)
+  → vérifie le LLM, Docker, et (re)construit l'image si le code a changé
+  → affiche le bac à sable : fichiers, réseau, secrets, limites
+  → lance le conteneur sur le cwd de l'utilisateur, en streamant stdin/stdout/stderr
+  → supprime le conteneur à la fin
 ```
 
 **Résolution de l'entrypoint à l'install** (`GET /api/v1/packages/{name}/{version}`) :
@@ -114,13 +122,44 @@ odin run commit-helper
 Chaque agent expose un fichier `odin.toml` à la racine de son repo GitHub :
 
 ```toml
-name        = "commit-helper"
+name        = "commit-helper"     # [a-z0-9._-], 64 caractères max
 version     = "1.0.0"
 description = "Génère des messages de commit à partir du git diff"
-entrypoint  = "python3 agent.py"
-requires    = ["OPENAI_API_KEY"]
-llm         = true   # optionnel : demande à odin d'injecter un LLM
+entrypoint  = "python agent.py"   # relatif au repo de l'agent
+language    = "python"             # image de base : python ou node (déduit de requirements.txt / package.json si absent)
+requires    = ["OPENAI_API_KEY"]   # seuls secrets transmis à l'agent (noms réservés refusés : PATH, DOCKER_*, ODIN_*…)
+llm         = true                 # optionnel : demande à odin d'injecter un LLM
+permissions = ["read_files", "write_files", "internet"]   # tout le reste est refusé
 ```
+
+Un `Dockerfile` présent dans le repo de l'agent est **ignoré** : l'image est toujours construite par odin.
+
+## Isolation des agents
+
+Chaque agent tourne dans un conteneur Docker construit et configuré par odin. Il n'obtient que ce que son manifest demande, et que l'utilisateur a accepté à l'install.
+
+**Permissions** (`permissions` du manifest) :
+
+| Permission | Effet dans le conteneur | Sans elle |
+|---|---|---|
+| `read_files` | dossier courant monté en lecture seule | aucun fichier de l'utilisateur visible |
+| `write_files` | dossier courant monté en lecture-écriture, sauf `.git` et le dossier de hooks (`core.hooksPath`) qui restent en lecture seule | — |
+| `internet` | réseau ouvert | réseau coupé (`--network none`)… |
+| `execute_code` | informative : l'agent lance des commandes (git, scripts), toujours dans son conteneur | — |
+
+…sauf si l'agent déclare `llm = true` : le réseau reste alors ouvert pour joindre le LLM (le restreindre au seul LLM est prévu, l'écran du run le signale). Une permission inconnue n'accorde rien et est signalée.
+
+**Toujours appliqué :** aucune capability Linux (`--cap-drop ALL`), `no-new-privileges`, système de fichiers en lecture seule (seul `/tmp` est inscriptible), 2 CPU / 2 Go RAM / 256 processus max, uid/gid de l'utilisateur (les fichiers écrits lui appartiennent), conteneur supprimé à la fin du run.
+
+**Image :** `odin-agent/<nom>:<hash>`, depuis `python:3.12-slim` ou `node:22-slim` + git + les dépendances de l'agent (`requirements.txt` / `package.json`). Le hash couvre le code et les dépendances : l'image est reconstruite automatiquement quand ils changent, réutilisée sinon. `.git`, `.env`, venv et `node_modules` n'entrent jamais dans l'image. `odin uninstall` supprime l'image et les fichiers de l'agent.
+
+**Secrets :** seules les clés de `requires` (et la clé du LLM) sont transmises, et uniquement depuis `~/.odin/keys.json`, par nom (`-e NOM`) : leurs valeurs n'apparaissent pas dans la liste des processus. Les autres clés de `keys.json` et les variables du shell restent sur la machine.
+
+**Modèle de menace, protections et risques restants :** voir [SECURITY.md](SECURITY.md).
+
+**LLM local :** dans un conteneur, `localhost` désigne le conteneur lui-même. Une `ODIN_LLM_BASE_URL` pointant sur `localhost` est donc réécrite en `host.docker.internal`, le nom que Docker donne à la machine hôte, pour joindre Ollama. Sous Linux, `--add-host host.docker.internal:host-gateway` est ajouté ; Ollama doit alors écouter au-delà de `127.0.0.1` (`OLLAMA_HOST=0.0.0.0 ollama serve`).
+
+**Dans le conteneur :** le dossier courant est monté au même chemin (les chemins passés en argument restent valides) et sert de répertoire de travail ; le code de l'agent est dans `/agent` (`ODIN_AGENT_DIR`) ; `ODIN_RUNTIME=docker`.
 
 ## LLM des agents
 
@@ -194,13 +233,13 @@ les mêmes contrôles. Détails dans [docs/PIPELINE.md](docs/PIPELINE.md).
 ## Récents changements
 
 ### Gestion des clés API (`internal/keys.go`)
-Les clés API sont isolées dans `~/.odin/keys.json` (séparées du registry). Lors d'un `install`, l'agent déclare ses dépendances via `requires` dans `odin.toml` — le CLI demande uniquement les clés manquantes. Elles sont injectées comme variables d'environnement à chaque `run`.
+Les clés API sont isolées dans `~/.odin/keys.json` (séparées du registry). Lors d'un `install`, l'agent déclare ses dépendances via `requires` dans `odin.toml` — le CLI demande uniquement les clés manquantes. Seules celles que l'agent déclare lui sont transmises à chaque `run`.
 
 ### Résolution du manifest (`internal/registry.go`)
 `FetchAgentByName` appelle le backend (`GET /agents/<nom>`) pour résoudre le champ `repo`, puis fetch `odin.toml` directement depuis GitHub. Le backend n'est donc qu'un **annuaire** : il retourne `{ "repo": "owner/repo", ... }`, pas le manifest complet.
 
-### Exécution depuis le cwd (`cmd/run.go`)
-`odin run` s'exécute depuis le répertoire courant de l'utilisateur (pas depuis `~/.odin/agents/`). Les chemins relatifs dans `entrypoint` sont résolus automatiquement en absolu, ce qui permet à l'agent de lire le repo git de l'utilisateur.
+### Exécution isolée depuis le cwd (`cmd/run.go`, `cmd/sandbox.go`, `internal/docker.go`)
+`odin run` lance l'agent dans son conteneur avec le répertoire courant de l'utilisateur monté selon ses permissions, ce qui permet à l'agent de lire (ou modifier) le repo git de l'utilisateur et rien d'autre.
 
 ---
 

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/ESP-ODIN/cli/internal"
 	"github.com/ESP-ODIN/cli/ui"
@@ -33,6 +34,15 @@ var uninstallCmd = &cobra.Command{
 			ui.PrintError("Erreur de sauvegarde : " + err.Error())
 			ui.Blank()
 			return
+		}
+
+		// An invalid name cannot have files of its own: never remove a path
+		// built from it.
+		if dir, err := internal.AgentDir(agentName); err == nil {
+			if err := os.RemoveAll(dir); err != nil {
+				ui.PrintWarning("Fichiers de l'agent non supprimés (" + dir + ") : " + err.Error())
+			}
+			internal.RemoveAgentImages(agentName)
 		}
 
 		ui.PrintSuccess(fmt.Sprintf("%s@%s désinstallé", agent.Name, agent.Version))

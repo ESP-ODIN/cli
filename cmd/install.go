@@ -5,15 +5,18 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/ESP-ODIN/cli/internal"
 	"github.com/ESP-ODIN/cli/ui"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
-var installRepo string
+var (
+	installRepo string
+	installYes  bool
+)
 
 var installCmd = &cobra.Command{
 	Use:   "install [nom[@version]]",
@@ -48,22 +51,23 @@ var installCmd = &cobra.Command{
 			return
 		}
 
-		reg := internal.LoadRegistry()
-		reg.Agents[agent.Name] = agent
-
-		if err := internal.SaveRegistry(reg); err != nil {
-			ui.PrintError("Erreur de sauvegarde : " + err.Error())
+		// The name becomes a directory on the host: validate it before any
+		// file operation.
+		agentDir, err := internal.AgentDir(agent.Name)
+		if err != nil {
+			ui.PrintError("Agent refusé : " + err.Error())
 			ui.Blank()
 			return
 		}
 
-		// Clone le repo de l'agent si un Repo est défini (agents GitHub)
+		// Cloned aside first: a refused install leaves the current one intact.
+		staging := agentDir + ".new"
+		defer func() { _ = os.RemoveAll(staging) }() // nettoyage best-effort, déjà renommé si accepté
 		if agent.Repo != "" {
-			agentDir := internal.AgentDir(agent.Name)
 			err = ui.RunWithSpinner("Cloning agent repository...", func() error {
-				_ = os.RemoveAll(agentDir) // repart d'un dossier vide, absent = OK
+				_ = os.RemoveAll(staging) // reste d'une install interrompue ; absent = OK
 				cmd := exec.Command("git", "clone", "--depth=1",
-					"https://github.com/"+agent.Repo+".git", agentDir)
+					"https://github.com/"+agent.Repo+".git", staging)
 				cmd.Stdout = nil
 				cmd.Stderr = nil
 				return cmd.Run()
@@ -73,18 +77,42 @@ var installCmd = &cobra.Command{
 				ui.Blank()
 				return
 			}
+			agent = internal.WithLocalManifest(agent, staging)
+		}
+		if err := internal.ValidateManifest(agent); err != nil {
+			ui.PrintError("Agent refusé : " + err.Error())
+			ui.Blank()
+			return
+		}
 
-			reqFile := filepath.Join(agentDir, "requirements.txt")
-			if _, statErr := os.Stat(reqFile); statErr == nil {
-				err := ui.RunWithSpinner("Installation des dépendances Python (venv)...", func() error {
-					return internal.InstallPythonDeps(agentDir, reqFile)
-				})
-				if err != nil {
-					ui.PrintError("Dépendances non installées : " + err.Error())
-					ui.Blank()
-					return
-				}
+		ui.Blank()
+		printPermissions(agent)
+		if !installYes && !confirm("Installer cet agent avec ces permissions ?") {
+			ui.Blank()
+			ui.PrintWarning("Installation annulée, rien n'a été modifié.")
+			ui.Blank()
+			return
+		}
+
+		if agent.Repo != "" {
+			if err := os.RemoveAll(agentDir); err != nil {
+				ui.PrintError("Impossible de remplacer l'ancienne version : " + err.Error())
+				ui.Blank()
+				return
 			}
+			if err := os.Rename(staging, agentDir); err != nil {
+				ui.PrintError("Erreur d'installation : " + err.Error())
+				ui.Blank()
+				return
+			}
+		}
+
+		reg := internal.LoadRegistry()
+		reg.Agents[agent.Name] = agent
+		if err := internal.SaveRegistry(reg); err != nil {
+			ui.PrintError("Erreur de sauvegarde : " + err.Error())
+			ui.Blank()
+			return
 		}
 
 		if len(agent.Requires) > 0 {
@@ -92,13 +120,13 @@ var installCmd = &cobra.Command{
 			needsSave := false
 
 			ui.Blank()
-			fmt.Println(ui.StyleMuted.Render("  This agent requires the following API keys:"))
+			fmt.Println(ui.StyleMuted.Render("  Secrets demandés par l'agent (stockés dans ~/.odin/keys.json) :"))
 			ui.Blank()
 
 			reader := bufio.NewReader(os.Stdin)
 			for _, keyName := range agent.Requires {
 				if _, already := keys[keyName]; already {
-					fmt.Printf("  %s %s\n", ui.StyleMuted.Render(keyName+":"), ui.StyleMuted.Render("(already set)"))
+					fmt.Printf("  %s %s\n", ui.StyleMuted.Render(keyName+":"), ui.StyleMuted.Render("(déjà renseigné)"))
 					continue
 				}
 				fmt.Printf("  %s ", ui.StyleAccent.Render(keyName+":"))
@@ -120,6 +148,18 @@ var installCmd = &cobra.Command{
 			ui.Blank()
 		}
 
+		// Prebuild the sandbox so the first run starts right away; `odin run`
+		// builds it otherwise.
+		if agent.Repo != "" {
+			if version, err := internal.DockerAvailable(); err != nil {
+				ui.PrintWarning("Docker indisponible (" + err.Error() + ") : l'image isolée sera construite au premier run.")
+			} else {
+				ui.Check("Docker", "démon "+version)
+				ensureImage(agent, agentDir)
+			}
+		}
+
+		ui.Blank()
 		ui.PrintSuccess(fmt.Sprintf("%s@%s installé", agent.Name, agent.Version))
 		if agent.LLM && internal.LoadConfig().LLM == nil {
 			ui.Blank()
@@ -128,6 +168,50 @@ var installCmd = &cobra.Command{
 		}
 		ui.Blank()
 	},
+}
+
+// printPermissions shows what the agent will be allowed to do in its
+// sandbox, before the user agrees to install it.
+func printPermissions(agent internal.Agent) {
+	var granted []string
+	for _, perm := range internal.KnownPermissions(agent) {
+		granted = append(granted, "✓ "+internal.PermissionLabels[perm])
+	}
+	if agent.LLM {
+		granted = append(granted, "✓ Utiliser le LLM configuré dans odin")
+	}
+	if len(agent.Requires) > 0 {
+		granted = append(granted, "!✓ Recevoir les secrets : "+strings.Join(agent.Requires, ", "))
+	}
+	if len(granted) == 0 {
+		granted = []string{"aucune permission : isolé de vos fichiers et du réseau"}
+	}
+	rows := []ui.Row{{Label: "Autorisé", Values: granted}}
+	if p := internal.PolicyFor(agent); len(p.Unknown) > 0 {
+		rows = append(rows, ui.Row{Label: "Ignoré", Values: []string{"!inconnues, non accordées : " + strings.Join(p.Unknown, ", ")}})
+	}
+	rows = append(rows, ui.Row{Label: "Toujours", Values: []string{
+		"exécuté dans un conteneur isolé, détruit après chaque run",
+		"aucun accès au reste de votre machine ni à vos autres secrets",
+	}})
+	ui.SandboxBox("Permissions demandées par "+agent.Name, rows)
+}
+
+// confirm asks a yes/no question; anything but an explicit no accepts.
+// Without a terminal it refuses: use --yes.
+func confirm(question string) bool {
+	if !isatty.IsTerminal(os.Stdin.Fd()) {
+		ui.Blank()
+		ui.PrintError("Confirmation impossible sans terminal : relancez avec --yes.")
+		return false
+	}
+	fmt.Printf("\n  %s %s ", ui.StyleHeader.Render(question), ui.StyleMuted.Render("[O/n]"))
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "n", "non", "no":
+		return false
+	}
+	return true
 }
 
 // parseNameVersion splits "name@version" into (name, version).
@@ -142,5 +226,6 @@ func parseNameVersion(input string) (string, string) {
 
 func init() {
 	installCmd.Flags().StringVar(&installRepo, "repo", "", "GitHub owner/repo à utiliser directement (bypass registry)")
+	installCmd.Flags().BoolVarP(&installYes, "yes", "y", false, "accepte les permissions de l'agent sans confirmation")
 	rootCmd.AddCommand(installCmd)
 }
