@@ -99,6 +99,11 @@ func PrintError(label string) {
 	fmt.Println(StyleError.Render("  ✗ " + label))
 }
 
+// PrintWarning affiche un avertissement non bloquant
+func PrintWarning(label string) {
+	fmt.Println(StyleAccent.Render("  ! ") + StyleMuted.Render(label))
+}
+
 // PrintDivider affiche une ligne séparatrice
 func PrintDivider() {
 	fmt.Println(StyleDivider.Render("  ────────────────────────────────────"))

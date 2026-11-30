@@ -95,3 +95,20 @@ func TestResolveInterpreter(t *testing.T) {
 		t.Errorf("unrelated interpreter changed: %q", got)
 	}
 }
+
+func TestVenvEnv(t *testing.T) {
+	dir := t.TempDir()
+	if env := venvEnv(dir, false); env != nil {
+		t.Errorf("no venv: env = %v", env)
+	}
+	t.Setenv("PATH", "/usr/bin")
+	env := venvEnv(dir, true)
+	bin := filepath.Join(dir, ".venv", "bin")
+	if runtime.GOOS == "windows" {
+		bin = filepath.Join(dir, ".venv", "Scripts")
+	}
+	want := "PATH=" + bin + string(os.PathListSeparator) + "/usr/bin"
+	if len(env) != 2 || env[1] != want {
+		t.Errorf("venvEnv = %v, want PATH %q", env, want)
+	}
+}

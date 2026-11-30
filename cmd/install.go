@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/ESP-ODIN/cli/internal"
@@ -73,12 +74,16 @@ var installCmd = &cobra.Command{
 				return
 			}
 
-			reqFile := agentDir + "/requirements.txt"
+			reqFile := filepath.Join(agentDir, "requirements.txt")
 			if _, statErr := os.Stat(reqFile); statErr == nil {
-				_ = ui.RunWithSpinner("Installing dependencies...", func() error {
-					cmd := exec.Command("pip3", "install", "-r", reqFile, "--quiet")
-					return cmd.Run()
+				err := ui.RunWithSpinner("Installation des dépendances Python (venv)...", func() error {
+					return internal.InstallPythonDeps(agentDir, reqFile)
 				})
+				if err != nil {
+					ui.PrintError("Dépendances non installées : " + err.Error())
+					ui.Blank()
+					return
+				}
 			}
 		}
 

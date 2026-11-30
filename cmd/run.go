@@ -68,7 +68,17 @@ func runAgent(agentName string, extraArgs []string) int {
 		return 1
 	}
 
-	command := buildCommand(resolveInterpreter(makeAbsolute(agent.Run, agentDir)), extraArgs)
+	entrypoint := makeAbsolute(agent.Run, agentDir)
+	hasVenv := internal.HasVenv(agentDir)
+	if !hasVenv {
+		// The venv provides both python and python3; only bare systems need
+		// the fallback.
+		entrypoint = resolveInterpreter(entrypoint)
+		if _, err := os.Stat(filepath.Join(agentDir, "requirements.txt")); err == nil {
+			ui.PrintWarning(fmt.Sprintf("Dépendances Python non installées. Réinstallez l'agent : odin install %s", agentName))
+		}
+	}
+	command := buildCommand(entrypoint, extraArgs)
 
 	cwd, err := os.Getwd()
 	if err == nil {
@@ -82,6 +92,7 @@ func runAgent(agentName string, extraArgs []string) int {
 	for k, v := range keys {
 		command.Env = append(command.Env, k+"="+v)
 	}
+	command.Env = append(command.Env, venvEnv(agentDir, hasVenv)...)
 
 	// Stream I/O so interactive and long-running agents behave like a
 	// normal process.
@@ -173,6 +184,20 @@ func resolveInterpreter(entrypoint string) string {
 	// Replace only the leading token so quoted paths later on stay intact.
 	trimmed := strings.TrimLeft(entrypoint, " \t")
 	return fallback + strings.TrimPrefix(trimmed, fields[0])
+}
+
+// venvEnv activates the agent's virtualenv: its bin directory goes first on
+// PATH so `python`, `pip` and console scripts resolve inside it. exec.Cmd
+// keeps the last value of a duplicated variable, so this overrides PATH.
+func venvEnv(agentDir string, hasVenv bool) []string {
+	if !hasVenv {
+		return nil
+	}
+	venv := internal.VenvDir(agentDir)
+	return []string{
+		"VIRTUAL_ENV=" + venv,
+		"PATH=" + internal.VenvBin(venv) + string(os.PathListSeparator) + os.Getenv("PATH"),
+	}
 }
 
 func missingKeys(required []string, keys map[string]string) []string {
