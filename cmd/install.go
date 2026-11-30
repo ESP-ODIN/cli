@@ -121,6 +121,11 @@ var installCmd = &cobra.Command{
 		}
 
 		ui.PrintSuccess(fmt.Sprintf("%s@%s installé", agent.Name, agent.Version))
+		if agent.LLM && internal.LoadConfig().LLM == nil {
+			ui.Blank()
+			fmt.Println(ui.StyleMuted.Render("  Cet agent utilise un LLM. Configurez-en un avant de le lancer :"))
+			fmt.Println("  " + ui.StyleAccent.Render("odin config llm"))
+		}
 		ui.Blank()
 	},
 }

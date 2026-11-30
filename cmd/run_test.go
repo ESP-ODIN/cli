@@ -1,11 +1,15 @@
 package cmd
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/ESP-ODIN/cli/internal"
 )
 
 func TestMakeAbsolute(t *testing.T) {
@@ -110,5 +114,64 @@ func TestVenvEnv(t *testing.T) {
 	want := "PATH=" + bin + string(os.PathListSeparator) + "/usr/bin"
 	if len(env) != 2 || env[1] != want {
 		t.Errorf("venvEnv = %v, want PATH %q", env, want)
+	}
+}
+
+func TestRunAgent_InjectsLLMOnlyWhenDeclared(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh-specific")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ODIN_LLM_MODEL", "")
+	t.Setenv(internal.OpenRouterKeyName, "")
+
+	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"models":[{"name":"qwen3:8b"}]}`))
+	}))
+	t.Cleanup(ollama.Close)
+
+	out := filepath.Join(t.TempDir(), "env.txt")
+	install := func(llm bool) {
+		reg := internal.LoadRegistry()
+		reg.Agents["a"] = internal.Agent{Name: "a", Run: "env > " + shellQuote(out), LLM: llm}
+		if err := internal.SaveRegistry(reg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envOf := func() string {
+		data, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	// Declared but nothing configured: refuse to run.
+	install(true)
+	if code := runAgent("a", nil); code != 1 {
+		t.Fatalf("exit code without LLM config = %d, want 1", code)
+	}
+
+	cfg := internal.Config{LLM: &internal.LLMConfig{
+		Provider: internal.ProviderOllama,
+		Ollama:   internal.OllamaConfig{URL: ollama.URL, Model: "qwen3:8b"},
+	}}
+	if err := internal.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if code := runAgent("a", nil); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if env := envOf(); !strings.Contains(env, "ODIN_LLM_MODEL=qwen3:8b") ||
+		!strings.Contains(env, "ODIN_LLM_BASE_URL="+ollama.URL+"/v1") {
+		t.Errorf("LLM env not injected:\n%s", env)
+	}
+
+	install(false)
+	if code := runAgent("a", nil); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if env := envOf(); strings.Contains(env, "ODIN_LLM_PROVIDER=") {
+		t.Errorf("LLM env injected for an agent without llm = true:\n%s", env)
 	}
 }

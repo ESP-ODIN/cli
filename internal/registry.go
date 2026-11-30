@@ -29,6 +29,9 @@ type Agent struct {
 	// Run is the shell command to execute the agent.
 	Run      string   `json:"run"      toml:"entrypoint"`
 	Requires []string `json:"requires,omitempty" toml:"requires"`
+	// LLM marks agents that expect `odin run` to inject an LLM through the
+	// ODIN_LLM_* variables (manifest: `llm = true`).
+	LLM bool `json:"llm,omitempty" toml:"llm"`
 	// Fields from the marketplace API
 	ID        string `json:"id,omitempty"`
 	Category  string `json:"category,omitempty"`
@@ -227,6 +230,7 @@ func FetchPackage(name, version string) (Agent, error) {
 	}
 	agent.Run = manifest.Run
 	agent.Requires = manifest.Requires
+	agent.LLM = manifest.LLM
 
 	return agent, nil
 }

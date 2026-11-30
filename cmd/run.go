@@ -68,6 +68,19 @@ func runAgent(agentName string, extraArgs []string) int {
 		return 1
 	}
 
+	var llmEnv []string
+	if agent.LLM {
+		env, warn, err := internal.ResolveLLM(internal.LoadConfig().LLM, keys)
+		if err != nil {
+			printLLMError(err)
+			return 1
+		}
+		if warn != "" {
+			ui.PrintWarning(warn)
+		}
+		llmEnv = env.Environ()
+	}
+
 	entrypoint := makeAbsolute(agent.Run, agentDir)
 	hasVenv := internal.HasVenv(agentDir)
 	if !hasVenv {
@@ -93,6 +106,8 @@ func runAgent(agentName string, extraArgs []string) int {
 		command.Env = append(command.Env, k+"="+v)
 	}
 	command.Env = append(command.Env, venvEnv(agentDir, hasVenv)...)
+	// Last so the resolved LLM wins over any stale ODIN_LLM_* in the shell.
+	command.Env = append(command.Env, llmEnv...)
 
 	// Stream I/O so interactive and long-running agents behave like a
 	// normal process.
@@ -198,6 +213,18 @@ func venvEnv(agentDir string, hasVenv bool) []string {
 		"VIRTUAL_ENV=" + venv,
 		"PATH=" + internal.VenvBin(venv) + string(os.PathListSeparator) + os.Getenv("PATH"),
 	}
+}
+
+func printLLMError(err error) {
+	ui.Blank()
+	ui.PrintError(err.Error())
+	var llmErr *internal.LLMError
+	if errors.As(err, &llmErr) {
+		for _, h := range llmErr.Hints {
+			fmt.Println(ui.StyleMuted.Render("  " + h))
+		}
+	}
+	ui.Blank()
 }
 
 func missingKeys(required []string, keys map[string]string) []string {
