@@ -32,6 +32,10 @@ type Agent struct {
 	// LLM marks agents that expect `odin run` to inject an LLM through the
 	// ODIN_LLM_* variables (manifest: `llm = true`).
 	LLM bool `json:"llm,omitempty" toml:"llm"`
+	// Language selects the sandbox base image (python, node).
+	Language string `json:"language,omitempty" toml:"language"`
+	// Permissions opens parts of the sandbox (see permissions.go).
+	Permissions []string `json:"permissions,omitempty" toml:"permissions"`
 	// Fields from the marketplace API
 	ID        string `json:"id,omitempty"`
 	Category  string `json:"category,omitempty"`
@@ -94,12 +98,6 @@ type cliErrorResponse struct {
 func getRegistryPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".odin", "registry.json")
-}
-
-// AgentDir returns the local directory where an agent's files are stored.
-func AgentDir(name string) string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".odin", "agents", name)
 }
 
 // LoadRegistry reads ~/.odin/registry.json; returns an empty registry if missing.
@@ -233,6 +231,8 @@ func FetchPackage(name, version string) (Agent, error) {
 	agent.Run = manifest.Run
 	agent.Requires = manifest.Requires
 	agent.LLM = manifest.LLM
+	agent.Language = manifest.Language
+	agent.Permissions = manifest.Permissions
 
 	return agent, nil
 }
@@ -244,6 +244,39 @@ func ParseManifest(raw string) (Agent, error) {
 		return Agent{}, fmt.Errorf("manifest odin.toml invalide : %w", err)
 	}
 	return agent, nil
+}
+
+// LocalManifest parses the odin.toml (or manifest.toml) shipped in an
+// installed agent's directory.
+func LocalManifest(agentDir string) (Agent, error) {
+	for _, filename := range []string{"odin.toml", "manifest.toml"} {
+		data, err := os.ReadFile(filepath.Join(agentDir, filename))
+		if err != nil {
+			continue
+		}
+		return ParseManifest(string(data))
+	}
+	return Agent{}, fmt.Errorf("aucun odin.toml ou manifest.toml dans %s", agentDir)
+}
+
+// WithLocalManifest overlays the manifest shipped in agentDir on agent: the
+// files that run are the ones it describes (entrypoint, permissions...).
+func WithLocalManifest(agent Agent, agentDir string) Agent {
+	m, err := LocalManifest(agentDir)
+	if err != nil {
+		return agent
+	}
+	if m.Run != "" {
+		agent.Run = m.Run
+	}
+	if m.Version != "" {
+		agent.Version = m.Version
+	}
+	agent.Requires = m.Requires
+	agent.LLM = m.LLM
+	agent.Language = m.Language
+	agent.Permissions = m.Permissions
+	return agent
 }
 
 // ParseGitHubRepo extracts "owner/repo" from a GitHub link. It accepts

@@ -33,9 +33,19 @@ func TestMakeAbsolute(t *testing.T) {
 	cases["./run.sh"] = abs("run.sh")
 
 	for in, want := range cases {
-		if got := makeAbsolute(in, dir); got != want {
+		if got := makeAbsolute(in, dir, dir); got != want {
 			t.Errorf("makeAbsolute(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestMakeAbsolute_InContainer(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agent.py"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := makeAbsolute("python ./agent.py --x", dir, "/agent"); got != "python /agent/agent.py --x" {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -54,11 +64,11 @@ func TestBuildCommand_ForwardsArgsVerbatim(t *testing.T) {
 	}
 }
 
-func TestMissingKeys(t *testing.T) {
+func TestMissingKeys_IgnoresShellEnv(t *testing.T) {
 	t.Setenv("FROM_ENV", "x")
-	got := missingKeys([]string{"SAVED", "FROM_ENV", "ABSENT"}, map[string]string{"SAVED": "v"})
-	if len(got) != 1 || got[0] != "ABSENT" {
-		t.Errorf("missingKeys = %v", got)
+	got := missingKeys([]string{"SAVED", "FROM_ENV"}, map[string]string{"SAVED": "v"})
+	if len(got) != 1 || got[0] != "FROM_ENV" {
+		t.Errorf("a secret only in the shell must count as missing: %v", got)
 	}
 }
 
@@ -100,29 +110,21 @@ func TestResolveInterpreter(t *testing.T) {
 	}
 }
 
-func TestVenvEnv(t *testing.T) {
-	dir := t.TempDir()
-	if env := venvEnv(dir, false); env != nil {
-		t.Errorf("no venv: env = %v", env)
-	}
-	t.Setenv("PATH", "/usr/bin")
-	env := venvEnv(dir, true)
-	bin := filepath.Join(dir, ".venv", "bin")
-	if runtime.GOOS == "windows" {
-		bin = filepath.Join(dir, ".venv", "Scripts")
-	}
-	want := "PATH=" + bin + string(os.PathListSeparator) + "/usr/bin"
-	if len(env) != 2 || env[1] != want {
-		t.Errorf("venvEnv = %v, want PATH %q", env, want)
-	}
-}
-
 func TestRunAgent_InjectsLLMOnlyWhenDeclared(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sh-specific")
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ODIN_LLM_MODEL", "")
+	unsafeNative = true
+	t.Cleanup(func() { unsafeNative = false })
+	dir, err := internal.AgentDir("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(internal.OpenRouterKeyName, "")
 
 	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,5 +175,24 @@ func TestRunAgent_InjectsLLMOnlyWhenDeclared(t *testing.T) {
 	}
 	if env := envOf(); strings.Contains(env, "ODIN_LLM_PROVIDER=") {
 		t.Errorf("LLM env injected for an agent without llm = true:\n%s", env)
+	}
+}
+
+func installFakeAgent(t *testing.T, name, run string) {
+	t.Helper()
+	dir, err := internal.AgentDir(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.py"), []byte("print('hi')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg := internal.LoadRegistry()
+	reg.Agents[name] = internal.Agent{Name: name, Run: run}
+	if err := internal.SaveRegistry(reg); err != nil {
+		t.Fatal(err)
 	}
 }
