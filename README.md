@@ -7,12 +7,10 @@ Package manager d'agents IA.
 ## Installation
 
 ```sh
-go build -o odin .
-# ou
-make build
+make install
 ```
 
-Mets le binaire `odin` dans ton `$PATH`.
+Compile `odin` dans `~/.local/bin`, qui doit être dans ton `$PATH`. À relancer après chaque `git pull`.
 
 ---
 

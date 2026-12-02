@@ -1,10 +1,15 @@
-.PHONY: run build test vet fmt docker-build docker-dev lint hooks
+.PHONY: run build install test vet fmt docker-build docker-dev lint hooks
 
 run:
 	go run .
 
 build:
 	go build -o bin/ .
+
+# Installe odin dans ~/.local/bin (à relancer après un git pull).
+install:
+	mkdir -p $(HOME)/.local/bin
+	go build -o $(HOME)/.local/bin/odin .
 
 test:
 	go test ./...
