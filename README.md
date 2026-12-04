@@ -49,7 +49,9 @@ odin list
 Exécute un agent installé **dans son bac à sable** (conteneur Docker construit par odin), depuis ton répertoire de travail courant. Voir [Isolation des agents](#isolation-des-agents).
 
 - Tout ce qui suit le nom de l'agent (y compris les flags) est transmis tel quel à l'agent.
-- stdin/stdout/stderr sont branchés directement : les agents interactifs ou longs fonctionnent normalement.
+- Le travail de l'agent s'affiche **dans l'encadré orange du bac à sable** : ce qu'il peut atteindre, puis en direct sa progression (tout ce qu'il écrit sur **stderr** : étapes, commandes, réflexions), puis la fin de session. odin vérifie auprès de Docker que le conteneur a bien été supprimé avant de fermer l'encadré.
+- Son **résultat** (tout ce qu'il écrit sur **stdout**) s'affiche ensuite, hors de l'encadré, sous `── résultat de <agent> ──`.
+- Auteurs d'agents : écrivez la progression sur stderr (`print(..., file=sys.stderr)`, `console.error`) et la réponse sur stdout. Le run se fait sans TTY pour garder les deux flux séparés : stdin est transmis, mais un agent qui pose des questions à l'utilisateur n'est pas encore supporté.
 - Le code de sortie de l'agent est propagé (`odin run ... && ...` fonctionne).
 - Seules les clés déclarées dans `requires` sont transmises, et uniquement depuis `~/.odin/keys.json` (jamais depuis les variables du shell) ; s'il en manque une, le run est refusé.
 - Le run est refusé depuis un dossier trop large ou sensible (`/`, le home ou un de ses parents, `~/.ssh`, `~/.odin`…) : place-toi dans le dossier du projet.
