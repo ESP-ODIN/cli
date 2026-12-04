@@ -152,7 +152,7 @@ Connus, assumés pour l'instant, et classés du plus au moins important.
 |---|---|---|
 | Code piégé dans le projet | Avec `write_files`, l'agent peut modifier les sources, un `Makefile`, des scripts `package.json`, `.envrc`, `.vscode/tasks.json`, exécutés ensuite par les outils de l'utilisateur. | Afficher les fichiers modifiés en fin de run ; masquer d'autres fichiers sensibles |
 | Pas de limite de durée | Minage de cryptomonnaie sur 2 CPU tant que le run dure ; remplissage du disque via le dossier monté. | Timeout par défaut, déclarable dans le manifest |
-| Faux affichage | La sortie de l'agent s'affiche dans le terminal : il peut imiter l'écran d'odin ou écrire dans le presse-papiers via les séquences OSC 52. | Filtrer les séquences d'échappement dangereuses |
+| Faux affichage | La sortie de l'agent s'affiche dans l'encadré du bac à sable, chaque ligne préfixée par odin ; mais avec des séquences d'échappement (déplacement du curseur), il peut encore imiter l'écran d'odin ou écrire dans le presse-papiers (OSC 52). | Filtrer les séquences d'échappement dangereuses |
 | Build non durci | `pip install` / `npm install` exécutent le code des paquets pendant le build, avec réseau. Il n'a ni fichiers ni secrets de l'utilisateur, mais ce n'est pas le conteneur durci. | Build réseau limité aux registres de paquets |
 | Évasion du conteneur | Une faille du noyau Linux pourrait permettre d'en sortir. Rare, réduit par `cap-drop` / non-root ; sur macOS il faut en plus sortir de la VM Docker. | Runtime renforcé optionnel (gVisor) |
 | Secrets partagés entre agents | Deux agents qui déclarent le même nom de secret reçoivent la même valeur de `keys.json` (affiché au consentement). | Clés par agent |
