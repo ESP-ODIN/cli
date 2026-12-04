@@ -30,7 +30,10 @@ Installe un agent depuis le registry : télécharge l'archive du **commit publi�
 ```sh
 odin install commit-helper
 odin install -y commit-helper   # accepte les permissions sans confirmation (CI, scripts)
+odin install --force commit-helper   # réinstalle même si la version publiée est déjà en place
 ```
+
+Si l'agent est déjà installé avec le même code publié (même sha256), odin le dit et ne touche à rien. Sinon il annonce ce qu'il remplace (mise à jour `0.1.0 → 0.2.0`, installation incomplète ou faite par une ancienne version d'odin), avant les permissions.
 
 **Option** : installer directement depuis un repo GitHub (bypass registry). Le code vient alors de la branche par défaut, sans empreinte à vérifier : à réserver au développement d'un agent.
 
