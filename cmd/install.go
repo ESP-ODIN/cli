@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/ESP-ODIN/cli/internal"
@@ -14,8 +13,9 @@ import (
 )
 
 var (
-	installRepo string
-	installYes  bool
+	installRepo  string
+	installYes   bool
+	installForce bool
 )
 
 var installCmd = &cobra.Command{
@@ -34,21 +34,40 @@ var installCmd = &cobra.Command{
 		ui.Blank()
 
 		var agent internal.Agent
-
-		err := ui.RunWithSpinner("Récupération depuis le registry...", func() error {
-			var err error
-			if installRepo != "" {
-				agent, err = internal.FetchManifestFromGitHub(installRepo)
-			} else {
-				agent, err = internal.FetchPackage(name, version)
+		var err error
+		if installRepo != "" {
+			// Bypass the registry: default branch, nothing pinned, the manifest
+			// shipped in the code describes the agent.
+			ownerRepo, subdir, perr := internal.ParseRepoSpec(installRepo)
+			if perr != nil {
+				ui.PrintError(perr.Error())
+				ui.Blank()
+				return
 			}
-			return err
-		})
-
-		if err != nil {
-			ui.PrintError(err.Error())
-			ui.Blank()
-			return
+			agent = internal.Agent{
+				Name: name,
+				Repo: ownerRepo,
+				Source: &internal.AgentSource{
+					URL:    internal.GitHubArchiveURL(ownerRepo),
+					Subdir: subdir,
+				},
+			}
+		} else {
+			err = ui.RunWithSpinner("Récupération depuis le registry...", func() error {
+				var err error
+				agent, err = internal.FetchPackage(name, version)
+				return err
+			})
+			if err != nil {
+				ui.PrintError(err.Error())
+				ui.Blank()
+				return
+			}
+			if agent.Source == nil {
+				ui.PrintError(fmt.Sprintf("%s@%s n'a pas encore de code publié dans le registry : rien à installer.", agent.Name, agent.Version))
+				ui.Blank()
+				return
+			}
 		}
 
 		// The name becomes a directory on the host: validate it before any
@@ -60,27 +79,62 @@ var installCmd = &cobra.Command{
 			return
 		}
 
-		// Cloned aside first: a refused install leaves the current one intact.
+		prev, installed := internal.LoadRegistry().Agents[agent.Name]
+		upToDate, note := reinstallState(prev, installed, agent, isDir(agentDir))
+		if upToDate && !installForce {
+			ui.Check("Installé", fmt.Sprintf("%s %s est déjà installé et à jour", agent.Name, agent.Version))
+			fmt.Println(ui.StyleMuted.Render("    Pour le réinstaller quand même : odin install --force " + input))
+			ui.Blank()
+			return
+		}
+		if upToDate {
+			note = "Déjà à jour : réinstallation forcée (--force)."
+		}
+		if note != "" {
+			fmt.Println(ui.StyleMuted.Render("  " + note))
+		}
+
+		// Downloaded aside first: a refused install leaves the current one intact.
 		staging := agentDir + ".new"
 		defer func() { _ = os.RemoveAll(staging) }() // nettoyage best-effort, déjà renommé si accepté
-		if agent.Repo != "" {
-			err = ui.RunWithSpinner("Cloning agent repository...", func() error {
-				_ = os.RemoveAll(staging) // reste d'une install interrompue ; absent = OK
-				cmd := exec.Command("git", "clone", "--depth=1",
-					"https://github.com/"+agent.Repo+".git", staging)
-				cmd.Stdout = nil
-				cmd.Stderr = nil
-				return cmd.Run()
-			})
-			if err != nil {
-				ui.PrintError("Erreur de clonage : " + err.Error())
-				ui.Blank()
-				return
+		err = ui.RunWithSpinner("Téléchargement de l'agent...", func() error {
+			_ = os.RemoveAll(staging) // reste d'une install interrompue ; absent = OK
+			if err := os.MkdirAll(staging, 0o755); err != nil {
+				return err
 			}
-			agent = internal.WithLocalManifest(agent, staging)
+			return internal.DownloadAgent(*agent.Source, staging)
+		})
+		if err != nil {
+			ui.PrintError(err.Error())
+			ui.Blank()
+			return
+		}
+		if agent.Source.Sha256 != "" {
+			ui.Check("Intégrité", "sha256 identique à la version publiée")
+		} else {
+			ui.PrintWarning("Code non figé : téléchargé depuis la branche par défaut, sans vérification d'empreinte.")
+		}
+		if agent.ReviewStatus != "" && agent.ReviewStatus != "published" {
+			ui.PrintWarning("Version pas encore validée par la revue de sécurité de la marketplace (" + agent.ReviewStatus + ").")
+		}
+
+		local, err := internal.LocalManifest(staging)
+		if err != nil {
+			ui.PrintError("Agent refusé : " + err.Error())
+			ui.Blank()
+			return
+		}
+		agent = internal.WithLocalManifest(agent, staging)
+		if agent.Description == "" {
+			agent.Description = local.Description
 		}
 		if err := internal.ValidateManifest(agent); err != nil {
 			ui.PrintError("Agent refusé : " + err.Error())
+			ui.Blank()
+			return
+		}
+		if strings.TrimSpace(agent.Run) == "" {
+			ui.PrintError("Agent refusé : son manifest ne déclare pas d'entrypoint (commande à lancer).")
 			ui.Blank()
 			return
 		}
@@ -94,17 +148,15 @@ var installCmd = &cobra.Command{
 			return
 		}
 
-		if agent.Repo != "" {
-			if err := os.RemoveAll(agentDir); err != nil {
-				ui.PrintError("Impossible de remplacer l'ancienne version : " + err.Error())
-				ui.Blank()
-				return
-			}
-			if err := os.Rename(staging, agentDir); err != nil {
-				ui.PrintError("Erreur d'installation : " + err.Error())
-				ui.Blank()
-				return
-			}
+		if err := os.RemoveAll(agentDir); err != nil {
+			ui.PrintError("Impossible de remplacer l'ancienne version : " + err.Error())
+			ui.Blank()
+			return
+		}
+		if err := os.Rename(staging, agentDir); err != nil {
+			ui.PrintError("Erreur d'installation : " + err.Error())
+			ui.Blank()
+			return
 		}
 
 		reg := internal.LoadRegistry()
@@ -150,13 +202,11 @@ var installCmd = &cobra.Command{
 
 		// Prebuild the sandbox so the first run starts right away; `odin run`
 		// builds it otherwise.
-		if agent.Repo != "" {
-			if version, err := internal.DockerAvailable(); err != nil {
-				ui.PrintWarning("Docker indisponible (" + err.Error() + ") : l'image isolée sera construite au premier run.")
-			} else {
-				ui.Check("Docker", "démon "+version)
-				ensureImage(agent, agentDir)
-			}
+		if version, err := internal.DockerAvailable(); err != nil {
+			ui.PrintWarning("Docker indisponible (" + err.Error() + ") : l'image isolée sera construite au premier run.")
+		} else {
+			ui.Check("Docker", "démon "+version)
+			ensureImage(agent, agentDir)
 		}
 
 		ui.Blank()
@@ -214,6 +264,35 @@ func confirm(question string) bool {
 	return true
 }
 
+// reinstallState compares the installed agent with the one about to be
+// installed. upToDate means the same published code is already in place;
+// note describes what the install will replace, if anything.
+func reinstallState(prev internal.Agent, installed bool, next internal.Agent, dirOK bool) (upToDate bool, note string) {
+	if !installed {
+		return false, ""
+	}
+	if !dirOK {
+		return false, "Installation précédente incomplète : elle est remplacée."
+	}
+	if prev.Source == nil {
+		// Installed by an older odin (whole repository cloned).
+		return false, "Installation précédente au format d'une ancienne version d'odin : elle est remplacée."
+	}
+	pinned := next.Source != nil && next.Source.Sha256 != ""
+	if pinned && prev.Source.Sha256 == next.Source.Sha256 && prev.Source.Subdir == next.Source.Subdir {
+		return true, ""
+	}
+	if prev.Version != "" && next.Version != "" && prev.Version != next.Version {
+		return false, fmt.Sprintf("Mise à jour de %s : %s → %s", next.Name, prev.Version, next.Version)
+	}
+	return false, "Remplace la version de " + next.Name + " déjà installée."
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
 // parseNameVersion splits "name@version" into (name, version).
 // If no version is specified, returns "latest".
 func parseNameVersion(input string) (string, string) {
@@ -225,7 +304,8 @@ func parseNameVersion(input string) (string, string) {
 }
 
 func init() {
-	installCmd.Flags().StringVar(&installRepo, "repo", "", "GitHub owner/repo à utiliser directement (bypass registry)")
+	installCmd.Flags().StringVar(&installRepo, "repo", "", "GitHub owner/repo[/sous-dossier] à utiliser directement (bypass registry)")
 	installCmd.Flags().BoolVarP(&installYes, "yes", "y", false, "accepte les permissions de l'agent sans confirmation")
+	installCmd.Flags().BoolVar(&installForce, "force", false, "réinstalle l'agent même s'il est déjà installé et à jour")
 	rootCmd.AddCommand(installCmd)
 }
