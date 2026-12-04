@@ -16,6 +16,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Every agent runs in a container built by odin from an official base image:
@@ -254,7 +256,9 @@ func ContainerURL(raw string) string {
 
 // SandboxSpec describes one containerised agent run.
 type SandboxSpec struct {
-	Image  string
+	Image string
+	// Name is the container's name, so odin can check it was removed.
+	Name   string
 	Policy Policy
 	// HostDir is the user's current directory, mounted per Policy.Files.
 	HostDir string
@@ -270,6 +274,9 @@ type SandboxSpec struct {
 // SandboxArgs builds the `docker run` arguments for spec.
 func SandboxArgs(spec SandboxSpec) []string {
 	args := []string{"run", "--rm", "-i"}
+	if spec.Name != "" {
+		args = append(args, "--name", spec.Name)
+	}
 	if spec.TTY {
 		args = append(args, "-t")
 	}
@@ -327,6 +334,18 @@ func SandboxArgs(spec SandboxSpec) []string {
 	}
 	args = append(args, spec.Image)
 	return append(args, spec.Command...)
+}
+
+// ContainerName returns a unique name for one run of an agent.
+func ContainerName(agent string) string {
+	n := strings.TrimPrefix(ImageRepo(agent), "odin-agent/")
+	return "odin-" + n + "-" + uuid.NewString()[:8]
+}
+
+// ContainerGone reports whether the container no longer exists: `docker run
+// --rm` returns once it is removed, this makes it visible to the user.
+func ContainerGone(name string) bool {
+	return exec.Command(dockerCommand, "container", "inspect", name).Run() != nil
 }
 
 // ContainerPath is where a host directory is mounted: the same path, so paths

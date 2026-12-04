@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -178,6 +179,20 @@ func TestSandboxArgs(t *testing.T) {
 	spec.TTY = false
 	if slices.Contains(SandboxArgs(spec), "-t") {
 		t.Error("-t must be omitted without a TTY")
+	}
+}
+
+func TestSandboxArgs_NamesContainer(t *testing.T) {
+	name := ContainerName("Doc Sync")
+	if !regexp.MustCompile(`^odin-doc-sync-[0-9a-f]{8}$`).MatchString(name) {
+		t.Fatalf("ContainerName = %q", name)
+	}
+	args := strings.Join(SandboxArgs(SandboxSpec{Image: "img", Name: name}), " ")
+	if !strings.Contains(args, "--rm -i --name "+name+" ") {
+		t.Errorf("args = %s", args)
+	}
+	if first, second := ContainerName("a"), ContainerName("a"); first == second {
+		t.Error("two runs share a container name")
 	}
 }
 

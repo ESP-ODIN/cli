@@ -152,14 +152,14 @@ func runNative(rc runContext) int {
 	return runAndReport(command, rc.agent.Name, "")
 }
 
-// runAndReport frames the agent's output and prints how the run ended.
+// runAndReport frames a native run's output and prints how it ended.
 func runAndReport(command *exec.Cmd, agentName, footer string) int {
 	ui.OutputStart("sortie de " + agentName)
 	start := time.Now()
 	code, err := execAgent(command)
 	ui.OutputEnd()
 
-	elapsed := strings.Replace(fmt.Sprintf("%.1f s", time.Since(start).Seconds()), ".", ",", 1)
+	elapsed := formatElapsed(time.Since(start))
 	switch {
 	case err != nil:
 		ui.Fail("Terminé", "impossible de lancer l'agent : "+err.Error())
@@ -177,14 +177,23 @@ func runAndReport(command *exec.Cmd, agentName, footer string) int {
 	return 0
 }
 
+// formatElapsed prints a duration the French way: "15,2 s".
+func formatElapsed(d time.Duration) string {
+	return strings.Replace(fmt.Sprintf("%.1f s", d.Seconds()), ".", ",", 1)
+}
+
 // execAgent runs command with the terminal attached and returns the agent's
 // exit code; err is set only when the command could not start.
 func execAgent(command *exec.Cmd) (int, error) {
 	// Stream I/O so interactive and long-running agents behave like a
 	// normal process.
 	command.Stdin = os.Stdin
-	command.Stdout = os.Stdout
-	command.Stderr = os.Stderr
+	if command.Stdout == nil {
+		command.Stdout = os.Stdout
+	}
+	if command.Stderr == nil {
+		command.Stderr = os.Stderr
+	}
 	if err := command.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
