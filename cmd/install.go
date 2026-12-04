@@ -13,8 +13,9 @@ import (
 )
 
 var (
-	installRepo string
-	installYes  bool
+	installRepo  string
+	installYes   bool
+	installForce bool
 )
 
 var installCmd = &cobra.Command{
@@ -76,6 +77,21 @@ var installCmd = &cobra.Command{
 			ui.PrintError("Agent refusé : " + err.Error())
 			ui.Blank()
 			return
+		}
+
+		prev, installed := internal.LoadRegistry().Agents[agent.Name]
+		upToDate, note := reinstallState(prev, installed, agent, isDir(agentDir))
+		if upToDate && !installForce {
+			ui.Check("Installé", fmt.Sprintf("%s %s est déjà installé et à jour", agent.Name, agent.Version))
+			fmt.Println(ui.StyleMuted.Render("    Pour le réinstaller quand même : odin install --force " + input))
+			ui.Blank()
+			return
+		}
+		if upToDate {
+			note = "Déjà à jour : réinstallation forcée (--force)."
+		}
+		if note != "" {
+			fmt.Println(ui.StyleMuted.Render("  " + note))
 		}
 
 		// Downloaded aside first: a refused install leaves the current one intact.
@@ -248,6 +264,35 @@ func confirm(question string) bool {
 	return true
 }
 
+// reinstallState compares the installed agent with the one about to be
+// installed. upToDate means the same published code is already in place;
+// note describes what the install will replace, if anything.
+func reinstallState(prev internal.Agent, installed bool, next internal.Agent, dirOK bool) (upToDate bool, note string) {
+	if !installed {
+		return false, ""
+	}
+	if !dirOK {
+		return false, "Installation précédente incomplète : elle est remplacée."
+	}
+	if prev.Source == nil {
+		// Installed by an older odin (whole repository cloned).
+		return false, "Installation précédente au format d'une ancienne version d'odin : elle est remplacée."
+	}
+	pinned := next.Source != nil && next.Source.Sha256 != ""
+	if pinned && prev.Source.Sha256 == next.Source.Sha256 && prev.Source.Subdir == next.Source.Subdir {
+		return true, ""
+	}
+	if prev.Version != "" && next.Version != "" && prev.Version != next.Version {
+		return false, fmt.Sprintf("Mise à jour de %s : %s → %s", next.Name, prev.Version, next.Version)
+	}
+	return false, "Remplace la version de " + next.Name + " déjà installée."
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
 // parseNameVersion splits "name@version" into (name, version).
 // If no version is specified, returns "latest".
 func parseNameVersion(input string) (string, string) {
@@ -261,5 +306,6 @@ func parseNameVersion(input string) (string, string) {
 func init() {
 	installCmd.Flags().StringVar(&installRepo, "repo", "", "GitHub owner/repo[/sous-dossier] à utiliser directement (bypass registry)")
 	installCmd.Flags().BoolVarP(&installYes, "yes", "y", false, "accepte les permissions de l'agent sans confirmation")
+	installCmd.Flags().BoolVar(&installForce, "force", false, "réinstalle l'agent même s'il est déjà installé et à jour")
 	rootCmd.AddCommand(installCmd)
 }
