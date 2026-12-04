@@ -17,7 +17,15 @@ import (
 
 // RegistryURL is the base URL of the ODIN marketplace backend.
 // Override at build time: -ldflags "-X github.com/ESP-ODIN/cli/internal.RegistryURL=https://..."
+// or at run time with the ODIN_REGISTRY_URL environment variable.
 var RegistryURL = "http://localhost:8081"
+
+func registryURL() string {
+	if u := strings.TrimSpace(os.Getenv("ODIN_REGISTRY_URL")); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	return RegistryURL
+}
 
 // Agent represents an installed agent.
 type Agent struct {
@@ -44,6 +52,13 @@ type Agent struct {
 	// Marketplace metadata, only populated by search results.
 	IsOfficialPick bool `json:"is_official_pick,omitempty" toml:"-"`
 	DownloadsCount int  `json:"downloads_count,omitempty"  toml:"-"`
+	// LatestVersion is the latest published version, only populated by
+	// search results ("" = nothing installable yet).
+	LatestVersion string `json:"-" toml:"-"`
+	// Source is where the agent's code is downloaded from.
+	Source *AgentSource `json:"source,omitempty" toml:"-"`
+	// ReviewStatus of the installed version in the marketplace.
+	ReviewStatus string `json:"review_status,omitempty" toml:"-"`
 }
 
 // Registry is the local list of installed agents persisted at ~/.odin/registry.json.
@@ -62,24 +77,29 @@ type backendAgent struct {
 	Description    *string   `json:"description"`
 	IsOfficialPick bool      `json:"is_official_pick"`
 	DownloadsCount int       `json:"downloads_count"`
+	Version        *string   `json:"version"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type backendAgentVersion struct {
-	ID        uuid.UUID `json:"id"`
-	AgentID   uuid.UUID `json:"agent_id"`
-	Version   string    `json:"version"`
-	IsStable  bool      `json:"is_stable"`
-	RepoLink  *string   `json:"repo_link"`
-	Changelog *string   `json:"changelog"`
+	ID       uuid.UUID `json:"id"`
+	AgentID  uuid.UUID `json:"agent_id"`
+	Version  string    `json:"version"`
+	IsStable bool      `json:"is_stable"`
+	RepoLink *string   `json:"repo_link"`
+	// Sha256 of the archive behind RepoLink.
+	Sha256 string `json:"sha256"`
+	// Subdir is the agent's folder inside the repository (monorepos).
+	Subdir       *string `json:"subdir"`
+	ReviewStatus string  `json:"review_status"`
+	Changelog    *string `json:"changelog"`
 	// ManifestToml is the raw odin.toml published with this version.
 	ManifestToml *string `json:"manifest_toml"`
 }
 
-type packageSearchResponse struct {
-	Count int            `json:"count"`
-	Data  []backendAgent `json:"data"`
+type catalogResponse struct {
+	Data []backendAgent `json:"data"`
 }
 
 type packageDetailResponse struct {
@@ -131,9 +151,11 @@ func SaveRegistry(reg Registry) error {
 // --- marketplace API calls ---
 
 func doGet(path string) ([]byte, int, error) {
-	resp, err := http.Get(RegistryURL + path)
+	base := registryURL()
+	resp, err := http.Get(base + path)
 	if err != nil {
-		return nil, 0, fmt.Errorf("impossible de contacter le registry : %w", err)
+		return nil, 0, fmt.Errorf("registry injoignable (%s) : le backend marketplace est-il lancé ? "+
+			"Changez d'adresse avec ODIN_REGISTRY_URL", base)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
@@ -153,11 +175,13 @@ func apiError(body []byte, status int) error {
 	return fmt.Errorf("registry error (%s): %s", apiErr.Code, apiErr.Message)
 }
 
-// SearchPackages calls GET /api/v1/packages/search?q=<query> and returns matching agents.
+// SearchPackages calls GET /api/v1/packages/search?q=<query> and returns
+// matching agents. Without a query it lists the whole catalog
+// (GET /api/v1/catalog/agents): the search route returns nothing then.
 func SearchPackages(query string) ([]Agent, error) {
-	path := "/api/v1/packages/search"
+	path := "/api/v1/catalog/agents"
 	if query != "" {
-		path += "?q=" + url.QueryEscape(query)
+		path = "/api/v1/packages/search?q=" + url.QueryEscape(query)
 	}
 
 	body, status, err := doGet(path)
@@ -168,7 +192,7 @@ func SearchPackages(query string) ([]Agent, error) {
 		return nil, apiError(body, status)
 	}
 
-	var resp packageSearchResponse
+	var resp catalogResponse // packages/search also returns {"data": [...]}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("invalid registry response: %w", err)
 	}
@@ -176,6 +200,9 @@ func SearchPackages(query string) ([]Agent, error) {
 	agents := make([]Agent, len(resp.Data))
 	for i, a := range resp.Data {
 		agents[i] = backendAgentToLocal(a, "")
+		if a.Version != nil {
+			agents[i].LatestVersion = *a.Version
+		}
 	}
 	return agents, nil
 }
@@ -211,30 +238,75 @@ func FetchPackage(name, version string) (Agent, error) {
 		return Agent{}, fmt.Errorf("invalid registry response: %w", err)
 	}
 
-	agent := backendAgentToLocal(detail.Agent, detail.Version.Version)
-	if detail.Version.RepoLink != nil {
-		agent.Repo = ParseGitHubRepo(*detail.Version.RepoLink)
+	v := detail.Version
+	agent := backendAgentToLocal(detail.Agent, v.Version)
+	agent.ReviewStatus = v.ReviewStatus
+	if v.RepoLink != nil {
+		agent.Repo = ParseGitHubRepo(*v.RepoLink)
+		agent.Source = versionSource(*v.RepoLink, v.Sha256, v.Subdir)
 	}
 
-	// Resolve how to run the agent: prefer the manifest published with the
-	// version, fall back to the odin.toml hosted in the agent's GitHub repo.
-	var manifest Agent
-	var manifestErr error
-	if detail.Version.ManifestToml != nil && strings.TrimSpace(*detail.Version.ManifestToml) != "" {
-		manifest, manifestErr = ParseManifest(*detail.Version.ManifestToml)
-	} else if agent.Repo != "" {
-		manifest, manifestErr = FetchManifestFromGitHub(agent.Repo)
+	// The manifest published with the version; the one shipped in the
+	// downloaded code overrides it at install (WithLocalManifest).
+	if v.ManifestToml != nil && strings.TrimSpace(*v.ManifestToml) != "" {
+		manifest, err := ParseManifest(*v.ManifestToml)
+		if err != nil {
+			return Agent{}, err
+		}
+		agent.Run = manifest.Run
+		agent.Requires = manifest.Requires
+		agent.LLM = manifest.LLM
+		agent.Language = manifest.Language
+		agent.Permissions = manifest.Permissions
 	}
-	if manifestErr != nil {
-		return Agent{}, manifestErr
-	}
-	agent.Run = manifest.Run
-	agent.Requires = manifest.Requires
-	agent.LLM = manifest.LLM
-	agent.Language = manifest.Language
-	agent.Permissions = manifest.Permissions
 
 	return agent, nil
+}
+
+// versionSource turns a published repo link into a download source. Links
+// published with POST /packages/publish point to the archive of a commit,
+// checked against its sha256; older plain repository links fall back to
+// the default branch, which nothing pins.
+func versionSource(link, sha string, subdir *string) *AgentSource {
+	src := &AgentSource{}
+	if subdir != nil {
+		src.Subdir = *subdir
+	}
+	link = strings.TrimSpace(link)
+	if strings.HasPrefix(link, "https://") && strings.HasSuffix(link, ".tar.gz") {
+		src.URL, src.Sha256 = link, sha
+		return src
+	}
+	repo := ParseGitHubRepo(link)
+	if repo == "" {
+		return nil
+	}
+	src.URL = GitHubArchiveURL(repo)
+	return src
+}
+
+// ParseRepoSpec reads the --repo flag: "owner/repo" or "owner/repo/sub/dir"
+// (an agent inside a monorepo). A full GitHub URL is accepted as well.
+func ParseRepoSpec(spec string) (ownerRepo, subdir string, err error) {
+	s := strings.TrimSpace(spec)
+	for _, prefix := range []string{"https://", "http://"} {
+		s = strings.TrimPrefix(s, prefix)
+	}
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "www."), "github.com/")
+	parts := strings.Split(strings.Trim(s, "/"), "/")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" || strings.Contains(parts[0], ".") {
+		return "", "", fmt.Errorf("--repo attend owner/repo ou owner/repo/sous-dossier, reçu %q", spec)
+	}
+	// GitHub UI links: owner/repo/tree/<branch>/<path>
+	rest := parts[2:]
+	if len(rest) >= 2 && rest[0] == "tree" {
+		rest = rest[2:]
+	}
+	subdir, err = CleanSubdir(strings.Join(rest, "/"))
+	if err != nil {
+		return "", "", err
+	}
+	return parts[0] + "/" + strings.TrimSuffix(parts[1], ".git"), subdir, nil
 }
 
 // ParseManifest decodes an odin.toml manifest.
@@ -319,53 +391,4 @@ func backendAgentToLocal(a backendAgent, version string) Agent {
 		IsOfficialPick: a.IsOfficialPick,
 		DownloadsCount: a.DownloadsCount,
 	}
-}
-
-// FetchManifestFromGitHub fetches and parses odin.toml (or manifest.toml as fallback)
-// from the default branch of the given "owner/repo".
-func FetchManifestFromGitHub(ownerRepo string) (Agent, error) {
-	for _, filename := range []string{"odin.toml", "manifest.toml"} {
-		rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/main/%s", ownerRepo, filename)
-		resp, err := http.Get(rawURL)
-		if err != nil {
-			return Agent{}, fmt.Errorf("cannot fetch manifest from GitHub: %w", err)
-		}
-
-		if resp.StatusCode == 404 {
-			_ = resp.Body.Close()
-			continue
-		}
-
-		var agent Agent
-		_, decodeErr := toml.NewDecoder(resp.Body).Decode(&agent)
-		_ = resp.Body.Close()
-		if decodeErr != nil {
-			return Agent{}, fmt.Errorf("invalid %s in %s: %w", filename, ownerRepo, decodeErr)
-		}
-
-		if agent.Run == "" {
-			agent.Run = fetchEntrypoint(ownerRepo, filename)
-		}
-
-		agent.Repo = ownerRepo
-		return agent, nil
-	}
-
-	return Agent{}, fmt.Errorf("no odin.toml or manifest.toml found in %s (branch: main)", ownerRepo)
-}
-
-func fetchEntrypoint(ownerRepo, filename string) string {
-	rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/main/%s", ownerRepo, filename)
-	resp, err := http.Get(rawURL)
-	if err != nil || resp.StatusCode != 200 {
-		return ""
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	var raw map[string]interface{}
-	_, _ = toml.NewDecoder(resp.Body).Decode(&raw) // manifest illisible = pas d'entrypoint
-	if v, ok := raw["entrypoint"].(string); ok {
-		return v
-	}
-	return ""
 }

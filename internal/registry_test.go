@@ -49,17 +49,33 @@ func TestSearchPackages_MapsResults(t *testing.T) {
 	}
 }
 
-func TestSearchPackages_EmptyQueryHasNoParam(t *testing.T) {
+func TestSearchPackages_EmptyQueryListsCatalog(t *testing.T) {
 	withRegistry(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawQuery != "" {
-			t.Errorf("expected no query string, got %q", r.URL.RawQuery)
+		if r.URL.Path != "/api/v1/catalog/agents" || r.URL.RawQuery != "" {
+			t.Errorf("expected the catalog without query, got %q", r.URL.String())
 		}
-		_, _ = w.Write([]byte(`{"count":0,"data":[]}`))
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"0b6e7d1e-6f43-4c39-9b8f-4d1e0e3d6c11","name":"doc-sync","version":"0.1.0"},
+			{"id":"1b6e7d1e-6f43-4c39-9b8f-4d1e0e3d6c11","name":"draft","version":null}]}`))
 	})
 
 	agents, err := SearchPackages("")
-	if err != nil || len(agents) != 0 {
-		t.Fatalf("expected empty result, got %v / %v", agents, err)
+	if err != nil || len(agents) != 2 {
+		t.Fatalf("expected the 2 catalog agents, got %v / %v", agents, err)
+	}
+	if agents[0].LatestVersion != "0.1.0" || agents[1].LatestVersion != "" {
+		t.Errorf("latest versions not mapped: %+v", agents)
+	}
+}
+
+func TestRegistryURL_EnvOverride(t *testing.T) {
+	t.Setenv("ODIN_REGISTRY_URL", "https://registry.example/ ")
+	if got := registryURL(); got != "https://registry.example" {
+		t.Errorf("registryURL() = %q", got)
+	}
+	t.Setenv("ODIN_REGISTRY_URL", "")
+	if got := registryURL(); got != RegistryURL {
+		t.Errorf("registryURL() = %q, want default %q", got, RegistryURL)
 	}
 }
 
