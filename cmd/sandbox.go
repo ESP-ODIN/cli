@@ -39,6 +39,11 @@ func ensureImage(agent internal.Agent, agentDir string) (string, bool) {
 		ui.Check("Image", image+" · à jour")
 		return image, true
 	}
+	if dryRun {
+		// Building runs the dependencies' install scripts: not in a dry run.
+		ui.Check("Image", image+" · sera construite au premier run")
+		return image, true
+	}
 
 	start := time.Now()
 	err = ui.RunWithSpinner("Construction de l'image isolée ("+lang+" + dépendances)…", func() error {
@@ -79,6 +84,13 @@ func runSandboxed(rc runContext) int {
 		protected = internal.ProtectedPaths(rc.cwd)
 	}
 
+	entrypoint := makeAbsolute(rc.agent.Run, rc.agentDir, internal.AgentMount)
+	if dryRun {
+		ui.Blank()
+		ui.SandboxBox("Bac à sable · "+rc.agent.Name, sandboxRows(rc, policy, protected))
+		return endDryRun(entrypoint, rc.args)
+	}
+
 	env := append([]string{}, rc.env...)
 	env = append(env, "ODIN_RUNTIME=docker", "ODIN_AGENT_DIR="+internal.AgentMount)
 	if rc.llm != nil {
@@ -94,7 +106,6 @@ func runSandboxed(rc runContext) int {
 	}
 
 	name := internal.ContainerName(rc.agent.Name)
-	entrypoint := makeAbsolute(rc.agent.Run, rc.agentDir, internal.AgentMount)
 	args := internal.SandboxArgs(internal.SandboxSpec{
 		Image:   image,
 		Name:    name,
@@ -138,6 +149,10 @@ func runSandboxed(rc runContext) int {
 		lines = append(lines, "aucun de vos fichiers n'a été modifié")
 	}
 
+	if s := usageSummary(rc)(); s != "" {
+		lines = append(lines, s)
+	}
+
 	switch {
 	case err != nil:
 		frame.Close(title, lines, false, "impossible de lancer l'agent : "+err.Error())
@@ -147,6 +162,7 @@ func runSandboxed(rc runContext) int {
 	default:
 		frame.Close(title, lines, true, "Terminé en "+elapsed)
 	}
+	warnBudget(rc)
 	printResult(rc.agent.Name, result)
 	ui.Blank()
 	return code
@@ -227,17 +243,21 @@ func sandboxRows(rc runContext, p internal.Policy, protected []string) []ui.Row 
 		if rc.llm.Provider == internal.ProviderOllama {
 			target = "Ollama sur votre machine"
 		}
-		rows = append(rows, ui.Row{Label: "LLM", Values: []string{rc.llm.Model + " via " + target}})
+		rows = append(rows, ui.Row{Label: "LLM", Values: []string{
+			rc.llm.Model + " via " + target,
+			budgetSummary(rc.budget, rc.llm.Provider),
+		}})
 	}
 
 	secrets := append([]string{}, rc.secrets...)
-	if rc.llm != nil && rc.llm.Provider == internal.ProviderOpenRouter {
-		secrets = append(secrets, "clé OpenRouter")
-	}
 	if len(secrets) == 0 {
 		rows = append(rows, ui.Row{Label: "Secrets", Values: []string{"aucun"}})
 	} else {
 		rows = append(rows, ui.Row{Label: "Secrets", Values: []string{strings.Join(secrets, ", ") + " · rien d'autre", "venus de ~/.odin/keys.json, jamais de votre shell"}})
+	}
+
+	if rc.llm != nil && rc.llm.Provider == internal.ProviderOpenRouter {
+		rows[len(rows)-1].Values = append(rows[len(rows)-1].Values, "clé OpenRouter gardée par odin, jamais transmise")
 	}
 
 	rows = append(rows, ui.Row{Label: "Système", Values: []string{

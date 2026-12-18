@@ -34,6 +34,17 @@ type LLMConfig struct {
 	Provider   string           `json:"provider"`
 	Ollama     OllamaConfig     `json:"ollama"`
 	OpenRouter OpenRouterConfig `json:"openrouter"`
+	// MaxTokens and MaxCost cap every run; 0 means no limit.
+	MaxTokens int     `json:"max_tokens,omitempty"`
+	MaxCost   float64 `json:"max_cost,omitempty"`
+}
+
+// Budget returns the limits applied to every run.
+func (c *LLMConfig) Budget() Budget {
+	if c == nil {
+		return Budget{}
+	}
+	return Budget{MaxTokens: c.MaxTokens, MaxCost: c.MaxCost}
 }
 
 type OllamaConfig struct {

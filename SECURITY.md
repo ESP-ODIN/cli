@@ -100,7 +100,13 @@ Une permission inconnue n'accorde rien et est signalée à l'install comme au ru
 - **Dossier refusé** s'il donne plus qu'un projet : `/`, le home ou un de ses parents, ou un dossier sensible (`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.config`, `~/.odin`, `~/.orbstack`, `~/Library`). Les liens symboliques sont résolus avant la vérification.
 - **`.git` en lecture seule**, même avec `write_files`, et le dossier de hooks s'il est dans le projet (`core.hooksPath`, par exemple `.husky`). Sinon l'agent pourrait écrire un hook ou modifier la config git, et ce code s'exécuterait **sur l'hôte** au prochain `git commit`.
 
-### 7. Mode non isolé
+### 7. Relais LLM et plafond (`internal/llmproxy.go`)
+
+Un agent `llm = true` ne parle pas au fournisseur : odin ouvre sur l'hôte, le temps du run, un relais protégé par un jeton aléatoire à usage unique. La clé OpenRouter reste dans odin, et les tokens et le coût de chaque appel sont comptés hors de portée de l'agent. Un plafond par run (`odin config budget`, `--max-tokens`, `--max-cost`) fait refuser les appels suivants. Seuls les endpoints dont odin sait compter la consommation sont relayés.
+
+Limites : le réseau du conteneur n'est pas encore restreint au relais. Un agent peut donc joindre directement un Ollama local (gratuit, mais hors décompte), ou un autre service avec une clé qu'il a déclarée dans `requires`.
+
+### 8. Mode non isolé
 
 `odin run --unsafe-native` exécute l'agent directement sur la machine, sans aucune de ces protections. Il est réservé au débogage et affiche un avertissement rouge à chaque lancement. Sans Docker, odin **refuse** de lancer un agent : il n'y a pas de repli silencieux.
 
@@ -119,6 +125,8 @@ Avec les correctifs v1, pour un agent lancé depuis un dossier de projet :
 | Supprimer des dossiers via son nom (`../../x`) | ❌ nom refusé |
 | Obtenir des privilèges root dans le conteneur | ❌ `cap-drop`, `no-new-privileges`, non-root |
 | Saturer la machine (fork bomb, mémoire) | ❌ plafonné |
+| Voler la clé OpenRouter | ❌ jamais transmise, l'agent n'a qu'un jeton valable le temps du run |
+| Vider les crédits OpenRouter | ❌ si un plafond est défini (`odin config budget`) |
 | Lire et modifier les fichiers du projet | ✅ si `read_files` / `write_files`, accepté à l'install |
 | Envoyer des données sur Internet | ✅ si `internet`, ou `llm = true` (voir risques restants) |
 
@@ -143,9 +151,9 @@ Connus, assumés pour l'instant, et classés du plus au moins important.
 
 | # | Risque | Scénario | Piste |
 |---|---|---|---|
-| 5 | **Clé OpenRouter exposée** | Tout agent `llm = true` reçoit la vraie clé dans `ODIN_LLM_API_KEY`. Avec un accès réseau, il peut l'envoyer ailleurs et consommer les crédits. | Proxy LLM dans odin : la clé reste sur l'hôte, l'agent reçoit un jeton à usage unique |
-| 6 | **Fuite des fichiers lisibles** | Avec `read_files` et le réseau, l'agent peut envoyer le contenu du projet, y compris un `.env` présent dans le dossier. | Proxy LLM (réseau limité au LLM) ; masquer `.env*` dans le montage |
-| 7 | **Réseau ouvert = réseau local** | Avec le réseau ouvert, `host.docker.internal` donne accès aux services de la machine (bases de données locales…) et au réseau local. `llm = true` ouvre le réseau faute de filtrage. | Proxy LLM + réseau Docker interne |
+| 5 | **Pas de plafond LLM par défaut** | La clé OpenRouter ne sort plus d'odin, mais sans `odin config budget` un agent peut consommer les crédits pendant son run. | Proposer un plafond dans `odin config llm` |
+| 6 | **Fuite des fichiers lisibles** | Avec `read_files` et le réseau, l'agent peut envoyer le contenu du projet, y compris un `.env` présent dans le dossier. | Réseau limité au relais LLM ; masquer `.env*` dans le montage |
+| 7 | **Réseau ouvert = réseau local** | Avec le réseau ouvert, `host.docker.internal` donne accès aux services de la machine (bases de données locales…) et au réseau local. `llm = true` ouvre le réseau faute de filtrage. | Réseau Docker interne, avec le relais LLM pour seule sortie |
 
 ### Moindres
 
@@ -160,7 +168,7 @@ Connus, assumés pour l'instant, et classés du plus au moins important.
 
 ## Feuille de route
 
-1. **Proxy LLM** (risques 5, 6, 7) : odin relaie les appels LLM ; la clé ne quitte pas l'hôte ; un agent `llm = true` sans `internet` n'a accès qu'au LLM.
+1. **Réseau limité au relais LLM** (risques 6, 7) : le relais existe ; reste à ce qu'un agent `llm = true` sans `internet` n'ait accès qu'à lui.
 2. **Fichiers modifiés en fin de run**, pour repérer une modification inattendue avant de committer.
 3. **Timeout** et ressources déclarables dans le manifest (avec plafond), affichés au consentement.
 4. **Côté registry** : analyse automatique et revue des agents publiés, versions signées (l'immuabilité est déjà vérifiée par le sha256 du commit publié), nouveau consentement si une mise à jour demande plus de permissions. Le bac à sable limite les dégâts ; il ne remplace pas le contrôle à l'entrée.

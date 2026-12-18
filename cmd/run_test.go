@@ -165,8 +165,10 @@ func TestRunAgent_InjectsLLMOnlyWhenDeclared(t *testing.T) {
 		t.Fatalf("exit code = %d", code)
 	}
 	if env := envOf(); !strings.Contains(env, "ODIN_LLM_MODEL=qwen3:8b") ||
-		!strings.Contains(env, "ODIN_LLM_BASE_URL="+ollama.URL+"/v1") {
+		!strings.Contains(env, "ODIN_LLM_BASE_URL=http://127.0.0.1:") {
 		t.Errorf("LLM env not injected:\n%s", env)
+	} else if strings.Contains(env, "ODIN_LLM_BASE_URL="+ollama.URL) {
+		t.Errorf("the agent must go through odin's proxy:\n%s", env)
 	}
 
 	install(false)
@@ -194,5 +196,69 @@ func installFakeAgent(t *testing.T, name, run string) {
 	reg.Agents[name] = internal.Agent{Name: name, Run: run}
 	if err := internal.SaveRegistry(reg); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunAgent_DryRunExecutesNothing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh-specific")
+	}
+	t.Setenv("HOME", t.TempDir())
+	unsafeNative, dryRun = true, true
+	t.Cleanup(func() { unsafeNative, dryRun = false, false })
+
+	marker := filepath.Join(t.TempDir(), "ran")
+	installFakeAgent(t, "a", "touch "+shellQuote(marker))
+	if code := runAgent("a", nil); code != 0 {
+		t.Fatalf("dry run exit code = %d, want 0", code)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("a dry run must not execute the agent")
+	}
+
+	// Same setup for real: proves the marker would have been created.
+	dryRun = false
+	if code := runAgent("a", nil); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the real run should create the marker: %v", err)
+	}
+}
+
+// A fake docker records its calls: a sandboxed dry run may query the daemon
+// but never build an image or start a container.
+func TestRunAgent_DryRunNeverBuildsNorStartsContainer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh-specific")
+	}
+	t.Setenv("HOME", t.TempDir())
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$1\" >> '" + log + "'\n[ \"$1\" = version ] && echo 1.0 && exit 0\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dryRun = true
+	t.Cleanup(func() { dryRun = false })
+
+	installFakeAgent(t, "a", "python agent.py")
+	dir, err := internal.AgentDir("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runAgent("a", []string{"x y"}); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(calls)); strings.Join(got, " ") != "version image" {
+		t.Errorf("docker calls = %v, want only version and image inspect", got)
 	}
 }
