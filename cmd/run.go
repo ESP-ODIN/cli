@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,9 @@ import (
 // unsafeNative bypasses the sandbox (debug and tests only).
 var unsafeNative bool
 
+// dryRun checks and describes a run without executing anything.
+var dryRun bool
+
 var runCmd = &cobra.Command{
 	Use:   "run <nom> [args...]",
 	Short: "Exécute un agent installé dans son bac à sable",
@@ -26,7 +30,7 @@ var runCmd = &cobra.Command{
 		"(dossier courant, Internet) et ne reçoit que les secrets déclarés.\n" +
 		"Les arguments après le nom sont transmis tels quels à l'agent ;\n" +
 		"les flags d'odin se placent avant le nom.",
-	Example: "  odin run changelog-agent\n  odin run commit-helper --dry-run\n  odin run --unsafe-native changelog-agent",
+	Example: "  odin run changelog-agent\n  odin run --dry-run changelog-agent\n  odin run changelog-agent --un-flag-de-l-agent\n  odin run --unsafe-native changelog-agent",
 	Args:    cobra.MinimumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		os.Exit(runAgent(args[0], args[1:]))
@@ -83,6 +87,10 @@ func runAgent(agentName string, extraArgs []string) int {
 		return 1
 	}
 	ui.Check("Manifest", manifestSummary(agent))
+	if !dryRun && slices.Contains(extraArgs, "--dry-run") {
+		// Easy to mistake for odin's own flag, which would run nothing.
+		ui.PrintWarning("--dry-run est transmis à l'agent, qui va s'exécuter. Pour simuler avec odin : odin run --dry-run " + agentName)
+	}
 
 	keys := internal.LoadKeys()
 	if missing := missingKeys(agent.Requires, keys); len(missing) > 0 {
@@ -141,6 +149,9 @@ func runNative(rc runContext) int {
 	}}})
 
 	entrypoint := resolveInterpreter(makeAbsolute(rc.agent.Run, rc.agentDir, rc.agentDir))
+	if dryRun {
+		return endDryRun(entrypoint, rc.args)
+	}
 	command := buildCommand(entrypoint, rc.args)
 	command.Dir = rc.cwd
 	command.Env = append(os.Environ(), rc.env...)
@@ -150,6 +161,19 @@ func runNative(rc runContext) int {
 		command.Env = append(command.Env, rc.llm.Environ()...)
 	}
 	return runAndReport(command, rc.agent.Name, "")
+}
+
+// endDryRun prints the command a real run would execute, and stops there.
+func endDryRun(entrypoint string, args []string) int {
+	line := entrypoint
+	for _, a := range args {
+		line += " " + shellQuote(a)
+	}
+	ui.Blank()
+	ui.Check("Commande", line)
+	ui.Check("Simulation", "tout est prêt · rien n'a été exécuté, aucun appel au LLM")
+	ui.Blank()
+	return 0
 }
 
 // runAndReport frames a native run's output and prints how it ended.
@@ -360,6 +384,8 @@ func init() {
 	// Everything after the agent name belongs to the agent, including flags:
 	// `odin run foo --dry-run` must not be parsed by cobra.
 	runCmd.Flags().SetInterspersed(false)
+	runCmd.Flags().BoolVar(&dryRun, "dry-run", false,
+		"vérifie et affiche ce que l'agent pourrait faire, sans rien exécuter")
 	runCmd.Flags().BoolVar(&unsafeNative, "unsafe-native", false,
 		"exécute l'agent directement sur la machine, sans bac à sable (débogage uniquement)")
 	rootCmd.AddCommand(runCmd)

@@ -61,11 +61,13 @@ Exécute un agent installé **dans son bac à sable** (conteneur Docker construi
 - Le run est refusé depuis un dossier trop large ou sensible (`/`, le home ou un de ses parents, `~/.ssh`, `~/.odin`…) : place-toi dans le dossier du projet.
 - Si l'agent déclare `llm = true`, le LLM configuré avec `odin config llm` lui est injecté (voir [LLM des agents](#llm-des-agents)).
 - Sans Docker, le run est refusé : il n'y a pas de repli silencieux hors du bac à sable.
+- `--dry-run` fait toutes les vérifications d'un vrai run (manifest, secrets, LLM joignable, Docker, dossier courant) puis affiche le bac à sable et la commande, **sans rien exécuter** : pas de conteneur, pas de build d'image, pas d'appel au LLM. Code de sortie 1 si le vrai run serait refusé. Placé après le nom, `--dry-run` est transmis à l'agent, qui s'exécute (odin le signale).
 - Les flags d'odin se placent **avant** le nom de l'agent. `--unsafe-native` exécute l'agent directement sur la machine, sans isolation (débogage uniquement ; les dépendances de l'agent doivent alors être installées à la main).
 
 ```sh
 odin run commit-helper
-odin run commit-helper --dry-run
+odin run --dry-run commit-helper            # simulation : rien n'est exécuté
+odin run commit-helper --un-flag            # flag transmis à l'agent
 odin run --unsafe-native changelog-agent    # débogage : hors bac à sable
 ```
 
