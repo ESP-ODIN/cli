@@ -62,6 +62,7 @@ Exécute un agent installé **dans son bac à sable** (conteneur Docker construi
 - Si l'agent déclare `llm = true`, le LLM configuré avec `odin config llm` lui est injecté (voir [LLM des agents](#llm-des-agents)).
 - Sans Docker, le run est refusé : il n'y a pas de repli silencieux hors du bac à sable.
 - `--dry-run` fait toutes les vérifications d'un vrai run (manifest, secrets, LLM joignable, Docker, dossier courant) puis affiche le bac à sable et la commande, **sans rien exécuter** : pas de conteneur, pas de build d'image, pas d'appel au LLM. Code de sortie 1 si le vrai run serait refusé. Placé après le nom, `--dry-run` est transmis à l'agent, qui s'exécute (odin le signale).
+- `--max-tokens N` et `--max-cost X` plafonnent la consommation LLM de ce run (voir [Plafond LLM](#plafond-llm)).
 - Les flags d'odin se placent **avant** le nom de l'agent. `--unsafe-native` exécute l'agent directement sur la machine, sans isolation (débogage uniquement ; les dépendances de l'agent doivent alors être installées à la main).
 
 ```sh
@@ -79,6 +80,15 @@ odin config llm                                       # interactif
 odin config llm --provider ollama --model qwen3:8b    # sans prompt
 odin config llm --provider openrouter --model openrouter/auto
 odin config show                                      # config + état (Ollama joignable, modèle présent…)
+```
+
+### `odin config budget`
+Plafonne ce que **chaque run** peut consommer en LLM (voir [Plafond LLM](#plafond-llm)). `0` retire un plafond.
+
+```sh
+odin config budget --max-tokens 50000
+odin config budget --max-cost 0.50        # dollars, via OpenRouter
+odin run --max-tokens 10000 doc-sync      # pour un seul run
 ```
 
 ### `odin version`
@@ -159,11 +169,11 @@ Chaque agent tourne dans un conteneur Docker construit et configuré par odin. I
 
 **Image :** `odin-agent/<nom>:<hash>`, depuis `python:3.12-slim` ou `node:22-slim` + git + les dépendances de l'agent (`requirements.txt` / `package.json`). Le hash couvre le code et les dépendances : l'image est reconstruite automatiquement quand ils changent, réutilisée sinon. `.git`, `.env`, venv et `node_modules` n'entrent jamais dans l'image. `odin uninstall` supprime l'image et les fichiers de l'agent.
 
-**Secrets :** seules les clés de `requires` (et la clé du LLM) sont transmises, et uniquement depuis `~/.odin/keys.json`, par nom (`-e NOM`) : leurs valeurs n'apparaissent pas dans la liste des processus. Les autres clés de `keys.json` et les variables du shell restent sur la machine.
+**Secrets :** seules les clés de `requires` sont transmises (la clé OpenRouter, elle, reste chez odin), et uniquement depuis `~/.odin/keys.json`, par nom (`-e NOM`) : leurs valeurs n'apparaissent pas dans la liste des processus. Les autres clés de `keys.json` et les variables du shell restent sur la machine.
 
 **Modèle de menace, protections et risques restants :** voir [SECURITY.md](SECURITY.md).
 
-**LLM local :** dans un conteneur, `localhost` désigne le conteneur lui-même. Une `ODIN_LLM_BASE_URL` pointant sur `localhost` est donc réécrite en `host.docker.internal`, le nom que Docker donne à la machine hôte, pour joindre Ollama. Sous Linux, `--add-host host.docker.internal:host-gateway` est ajouté ; Ollama doit alors écouter au-delà de `127.0.0.1` (`OLLAMA_HOST=0.0.0.0 ollama serve`).
+**Accès au LLM :** l'agent passe par un relais qu'odin ouvre sur ta machine le temps du run, joint depuis le conteneur via `host.docker.internal` (sous Linux, `--add-host host.docker.internal:host-gateway` est ajouté et le relais écoute sur la passerelle du réseau Docker).
 
 **Dans le conteneur :** le dossier courant est monté au même chemin (les chemins passés en argument restent valides) et sert de répertoire de travail ; le code de l'agent est dans `/agent` (`ODIN_AGENT_DIR`) ; `ODIN_RUNTIME=docker`.
 
@@ -171,12 +181,14 @@ Chaque agent tourne dans un conteneur Docker construit et configuré par odin. I
 
 Un agent qui déclare `llm = true` ne choisit pas son modèle : `odin run` lui fournit un endpoint **compatible OpenAI** via ces variables :
 
-| Variable | Ollama | OpenRouter |
-|---|---|---|
-| `ODIN_LLM_PROVIDER` | `ollama` | `openrouter` |
-| `ODIN_LLM_BASE_URL` | `http://localhost:11434/v1` | `https://openrouter.ai/api/v1` |
-| `ODIN_LLM_API_KEY` | `ollama` (ignorée) | clé OpenRouter |
-| `ODIN_LLM_MODEL` | ex. `qwen3:8b` | ex. `openrouter/auto` |
+| Variable | Valeur |
+|---|---|
+| `ODIN_LLM_PROVIDER` | `ollama` ou `openrouter` |
+| `ODIN_LLM_BASE_URL` | adresse du relais d'odin, ex. `http://host.docker.internal:53412/v1` |
+| `ODIN_LLM_API_KEY` | jeton à usage unique, valable le temps du run (jamais la clé OpenRouter) |
+| `ODIN_LLM_MODEL` | ex. `qwen3:8b`, `openrouter/auto` |
+
+Le relais accepte `/chat/completions`, `/completions`, `/embeddings` et `/models`, les seuls dont odin sait compter la consommation.
 
 Côté agent (Python) :
 
@@ -191,6 +203,16 @@ resp = client.chat.completions.create(
 )
 print(resp.choices[0].message.content)
 ```
+
+### Plafond LLM
+
+odin compte les tokens et le coût de chaque appel et l'affiche en fin de run. Avec un plafond (`odin config budget`, ou `--max-tokens` / `--max-cost` pour un run) :
+
+- au plafond, les appels suivants sont refusés (erreur HTTP 402 `budget_exceeded`) et odin signale que le résultat peut être incomplet ; l'agent n'est pas tué, il peut rendre ce qu'il a ;
+- **tokens** : la longueur de chaque réponse est aussi limitée à ce qu'il reste. La taille du prompt est estimée avant l'appel (~4 octets par token) : un léger dépassement reste possible ;
+- **coût** : c'est celui qu'annonce OpenRouter après chaque appel ; l'appel qui franchit le plafond est donc payé en entier. Si un coût manque, odin refuse la suite plutôt que de deviner. Sans effet avec Ollama, gratuit.
+
+Seul le LLM fourni par odin est compté : un agent qui appelle un autre service avec sa propre clé (`requires`) n'est pas plafonné.
 
 **Résolution à chaque run :** le fournisseur configuré est essayé en premier, l'autre sert de secours s'il est utilisable (avec un avertissement). Ollama est utilisable s'il répond et que le modèle est téléchargé ; OpenRouter, si une clé `OPENROUTER_API_KEY` est enregistrée ou exportée. Sinon le run est refusé avec la commande à lancer (`ollama serve`, `ollama pull <modèle>`, `odin config llm`).
 

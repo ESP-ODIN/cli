@@ -22,6 +22,12 @@ var unsafeNative bool
 // dryRun checks and describes a run without executing anything.
 var dryRun bool
 
+// Budget flags: nil when not given, so the configured budget applies.
+var (
+	runMaxTokens *int
+	runMaxCost   *float64
+)
+
 var runCmd = &cobra.Command{
 	Use:   "run <nom> [args...]",
 	Short: "Exécute un agent installé dans son bac à sable",
@@ -33,6 +39,14 @@ var runCmd = &cobra.Command{
 	Example: "  odin run changelog-agent\n  odin run --dry-run changelog-agent\n  odin run changelog-agent --un-flag-de-l-agent\n  odin run --unsafe-native changelog-agent",
 	Args:    cobra.MinimumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
+		if cmd.Flags().Changed("max-tokens") {
+			v, _ := cmd.Flags().GetInt("max-tokens") // type garanti par init
+			runMaxTokens = &v
+		}
+		if cmd.Flags().Changed("max-cost") {
+			v, _ := cmd.Flags().GetFloat64("max-cost") // type garanti par init
+			runMaxCost = &v
+		}
 		os.Exit(runAgent(args[0], args[1:]))
 	},
 }
@@ -47,7 +61,10 @@ type runContext struct {
 	env     []string
 	secrets []string
 	llm     *internal.LLMEnv
-	args    []string
+	budget  internal.Budget
+	// proxy relays and counts the LLM calls; nil without LLM or in a dry run.
+	proxy *internal.LLMProxy
+	args  []string
 }
 
 // runAgent executes an installed agent and returns the exit code to use.
@@ -116,7 +133,13 @@ func runAgent(agentName string, extraArgs []string) int {
 	}
 
 	if agent.LLM {
-		env, warn, err := internal.ResolveLLM(internal.LoadConfig().LLM, keys)
+		cfg := internal.LoadConfig().LLM
+		rc.budget = runBudget(cfg.Budget())
+		if err := rc.budget.Validate(); err != nil {
+			ui.Fail("Budget", err.Error())
+			return 1
+		}
+		env, warn, err := internal.ResolveLLM(cfg, keys)
 		if err != nil {
 			var llmErr *internal.LLMError
 			var hints []string
@@ -130,7 +153,25 @@ func runAgent(agentName string, extraArgs []string) int {
 			ui.PrintWarning(warn)
 		}
 		ui.Check("LLM", llmSummary(env))
+		ui.Check("Budget", budgetSummary(rc.budget, env.Provider))
+		if !dryRun {
+			host := "127.0.0.1"
+			if !unsafeNative {
+				host = internal.SandboxProxyHost()
+			}
+			proxy, err := internal.StartLLMProxy(env, rc.budget, host)
+			if err != nil {
+				ui.Fail("LLM", err.Error())
+				return 1
+			}
+			defer proxy.Close()
+			rc.proxy = proxy
+			// From here on the agent only gets the proxy, never the key.
+			env = proxy.Env()
+		}
 		rc.llm = &env
+	} else if runMaxTokens != nil || runMaxCost != nil {
+		ui.PrintWarning("Plafond sans effet : cet agent n'utilise pas le LLM d'odin, ses propres appels ne sont pas comptés.")
 	}
 
 	if unsafeNative {
@@ -160,7 +201,83 @@ func runNative(rc runContext) int {
 		// Last so the resolved LLM wins over any stale ODIN_LLM_* in the shell.
 		command.Env = append(command.Env, rc.llm.Environ()...)
 	}
-	return runAndReport(command, rc.agent.Name, "")
+	code := runAndReport(command, rc.agent.Name, usageSummary(rc))
+	warnBudget(rc)
+	return code
+}
+
+// runBudget applies the command's limits over the configured ones.
+func runBudget(b internal.Budget) internal.Budget {
+	if runMaxTokens != nil {
+		b.MaxTokens = *runMaxTokens
+	}
+	if runMaxCost != nil {
+		b.MaxCost = *runMaxCost
+	}
+	return b
+}
+
+func budgetSummary(b internal.Budget, provider string) string {
+	var parts []string
+	if b.MaxTokens > 0 {
+		parts = append(parts, internal.FormatCount(b.MaxTokens)+" tokens max")
+	}
+	if b.MaxCost > 0 {
+		cost := internal.FormatCost(b.MaxCost) + " max"
+		if provider == internal.ProviderOllama {
+			cost += " (sans effet : Ollama est gratuit)"
+		}
+		parts = append(parts, cost)
+	}
+	if len(parts) == 0 {
+		return "sans plafond · odin config budget"
+	}
+	return strings.Join(parts, " · ") + " par run"
+}
+
+// usageSummary returns a function describing what the run consumed, called
+// once the agent is done.
+func usageSummary(rc runContext) func() string {
+	return func() string {
+		if rc.proxy == nil {
+			return ""
+		}
+		u := rc.proxy.Usage()
+		if u.Calls == 0 {
+			return "LLM : aucun appel"
+		}
+		tokens := internal.FormatCount(u.Tokens)
+		if u.Estimated {
+			tokens = "~" + tokens
+		}
+		if rc.budget.MaxTokens > 0 {
+			tokens += " / " + internal.FormatCount(rc.budget.MaxTokens)
+		}
+		calls := "1 appel"
+		if u.Calls > 1 {
+			calls = internal.FormatCount(u.Calls) + " appels"
+		}
+		cost := internal.FormatCost(u.Cost)
+		switch {
+		case rc.llm.Provider == internal.ProviderOllama:
+			cost = "gratuit"
+		case u.CostUnknown:
+			cost = "coût incomplet, au moins " + cost
+		}
+		return "LLM : " + calls + " · " + tokens + " tokens · " + cost
+	}
+}
+
+// warnBudget tells the user when the budget cut the agent short.
+func warnBudget(rc runContext) {
+	if rc.proxy == nil {
+		return
+	}
+	u := rc.proxy.Usage()
+	if u.Blocked || (rc.budget.MaxTokens > 0 && u.Tokens >= rc.budget.MaxTokens) ||
+		(rc.budget.MaxCost > 0 && u.Cost >= rc.budget.MaxCost) {
+		ui.PrintWarning("Plafond LLM atteint : le résultat peut être incomplet. Pour l'augmenter : odin run --max-tokens N (ou --max-cost X) " + rc.agent.Name)
+	}
 }
 
 // endDryRun prints the command a real run would execute, and stops there.
@@ -177,7 +294,7 @@ func endDryRun(entrypoint string, args []string) int {
 }
 
 // runAndReport frames a native run's output and prints how it ended.
-func runAndReport(command *exec.Cmd, agentName, footer string) int {
+func runAndReport(command *exec.Cmd, agentName string, footer func() string) int {
 	ui.OutputStart("sortie de " + agentName)
 	start := time.Now()
 	code, err := execAgent(command)
@@ -193,8 +310,8 @@ func runAndReport(command *exec.Cmd, agentName, footer string) int {
 		return code
 	}
 	detail := "en " + elapsed
-	if footer != "" {
-		detail += " · " + footer
+	if f := footer(); f != "" {
+		detail += " · " + f
 	}
 	ui.Check("Terminé", detail)
 	ui.Blank()
@@ -386,6 +503,8 @@ func init() {
 	runCmd.Flags().SetInterspersed(false)
 	runCmd.Flags().BoolVar(&dryRun, "dry-run", false,
 		"vérifie et affiche ce que l'agent pourrait faire, sans rien exécuter")
+	runCmd.Flags().Int("max-tokens", 0, "plafond de tokens LLM pour ce run (0 = sans plafond ; défaut : odin config budget)")
+	runCmd.Flags().Float64("max-cost", 0, "plafond de coût LLM en dollars pour ce run, via OpenRouter (0 = sans plafond ; défaut : odin config budget)")
 	runCmd.Flags().BoolVar(&unsafeNative, "unsafe-native", false,
 		"exécute l'agent directement sur la machine, sans bac à sable (débogage uniquement)")
 	rootCmd.AddCommand(runCmd)

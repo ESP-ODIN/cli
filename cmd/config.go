@@ -67,6 +67,42 @@ func configureLLM() error {
 	return nil
 }
 
+var configBudgetCmd = &cobra.Command{
+	Use:   "budget",
+	Short: "Plafonne ce que chaque run peut consommer en LLM",
+	Long: "Plafonne les tokens et le coût LLM de chaque `odin run`. Au plafond, odin\n" +
+		"refuse les appels suivants de l'agent. 0 retire un plafond.\n" +
+		"Le coût vient d'OpenRouter ; avec Ollama, seul le plafond de tokens compte.",
+	Example: "  odin config budget --max-tokens 50000\n" +
+		"  odin config budget --max-cost 0.50\n" +
+		"  odin config budget --max-tokens 0",
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		tokens, cost := cmd.Flags().Changed("max-tokens"), cmd.Flags().Changed("max-cost")
+		if !tokens && !cost {
+			return fmt.Errorf("précisez --max-tokens et/ou --max-cost")
+		}
+		cfg := internal.LoadConfig()
+		if cfg.LLM == nil {
+			cfg.LLM = &internal.LLMConfig{}
+		}
+		if tokens {
+			cfg.LLM.MaxTokens, _ = cmd.Flags().GetInt("max-tokens") // type garanti par init
+		}
+		if cost {
+			cfg.LLM.MaxCost, _ = cmd.Flags().GetFloat64("max-cost") // type garanti par init
+		}
+		if err := cfg.LLM.Budget().Validate(); err != nil {
+			return err
+		}
+		if err := internal.SaveConfig(cfg); err != nil {
+			return fmt.Errorf("sauvegarde de la configuration : %w", err)
+		}
+		ui.PrintSuccess("Budget LLM : " + budgetSummary(cfg.LLM.Budget(), cfg.LLM.Provider))
+		return nil
+	},
+}
+
 var configShowCmd = &cobra.Command{
 	Use:   "show",
 	Short: "Affiche la configuration actuelle",
@@ -91,6 +127,7 @@ var configShowCmd = &cobra.Command{
 		} else {
 			row("OpenRouter clé", ui.StyleMuted.Render("absente"))
 		}
+		row("Budget", budgetSummary(llm.Budget(), llm.Provider))
 
 		ui.Blank()
 		env, warn, err := internal.ResolveLLM(llm, internal.LoadKeys())
@@ -241,6 +278,8 @@ func init() {
 	configLLMCmd.Flags().StringVar(&configProvider, "provider", "", "ollama ou openrouter (désactive le mode interactif)")
 	configLLMCmd.Flags().StringVar(&configModel, "model", "", "modèle à utiliser pour ce fournisseur")
 	configLLMCmd.Flags().StringVar(&configOllamaURL, "ollama-url", "", "URL du serveur Ollama (défaut "+internal.DefaultOllamaURL+")")
-	configCmd.AddCommand(configLLMCmd, configShowCmd)
+	configBudgetCmd.Flags().Int("max-tokens", 0, "tokens LLM par run (0 = sans plafond)")
+	configBudgetCmd.Flags().Float64("max-cost", 0, "coût LLM par run en dollars, via OpenRouter (0 = sans plafond)")
+	configCmd.AddCommand(configLLMCmd, configBudgetCmd, configShowCmd)
 	rootCmd.AddCommand(configCmd)
 }

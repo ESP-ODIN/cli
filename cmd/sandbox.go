@@ -149,6 +149,10 @@ func runSandboxed(rc runContext) int {
 		lines = append(lines, "aucun de vos fichiers n'a été modifié")
 	}
 
+	if s := usageSummary(rc)(); s != "" {
+		lines = append(lines, s)
+	}
+
 	switch {
 	case err != nil:
 		frame.Close(title, lines, false, "impossible de lancer l'agent : "+err.Error())
@@ -158,6 +162,7 @@ func runSandboxed(rc runContext) int {
 	default:
 		frame.Close(title, lines, true, "Terminé en "+elapsed)
 	}
+	warnBudget(rc)
 	printResult(rc.agent.Name, result)
 	ui.Blank()
 	return code
@@ -238,17 +243,21 @@ func sandboxRows(rc runContext, p internal.Policy, protected []string) []ui.Row 
 		if rc.llm.Provider == internal.ProviderOllama {
 			target = "Ollama sur votre machine"
 		}
-		rows = append(rows, ui.Row{Label: "LLM", Values: []string{rc.llm.Model + " via " + target}})
+		rows = append(rows, ui.Row{Label: "LLM", Values: []string{
+			rc.llm.Model + " via " + target,
+			budgetSummary(rc.budget, rc.llm.Provider),
+		}})
 	}
 
 	secrets := append([]string{}, rc.secrets...)
-	if rc.llm != nil && rc.llm.Provider == internal.ProviderOpenRouter {
-		secrets = append(secrets, "clé OpenRouter")
-	}
 	if len(secrets) == 0 {
 		rows = append(rows, ui.Row{Label: "Secrets", Values: []string{"aucun"}})
 	} else {
 		rows = append(rows, ui.Row{Label: "Secrets", Values: []string{strings.Join(secrets, ", ") + " · rien d'autre", "venus de ~/.odin/keys.json, jamais de votre shell"}})
+	}
+
+	if rc.llm != nil && rc.llm.Provider == internal.ProviderOpenRouter {
+		rows[len(rows)-1].Values = append(rows[len(rows)-1].Values, "clé OpenRouter gardée par odin, jamais transmise")
 	}
 
 	rows = append(rows, ui.Row{Label: "Système", Values: []string{

@@ -165,8 +165,10 @@ func TestRunAgent_InjectsLLMOnlyWhenDeclared(t *testing.T) {
 		t.Fatalf("exit code = %d", code)
 	}
 	if env := envOf(); !strings.Contains(env, "ODIN_LLM_MODEL=qwen3:8b") ||
-		!strings.Contains(env, "ODIN_LLM_BASE_URL="+ollama.URL+"/v1") {
+		!strings.Contains(env, "ODIN_LLM_BASE_URL=http://127.0.0.1:") {
 		t.Errorf("LLM env not injected:\n%s", env)
+	} else if strings.Contains(env, "ODIN_LLM_BASE_URL="+ollama.URL) {
+		t.Errorf("the agent must go through odin's proxy:\n%s", env)
 	}
 
 	install(false)
