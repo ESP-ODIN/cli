@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/ESP-ODIN/cli/internal"
 	"github.com/ESP-ODIN/cli/ui"
-	"github.com/mattn/go-isatty"
 )
 
 func dockerHints() []string {
@@ -88,33 +88,105 @@ func runSandboxed(rc runContext) int {
 		env = append(env, llm.Environ()...)
 	}
 
+	if w := ui.TermWidth(); w > 0 {
+		// The agent's output is drawn inside the sandbox frame.
+		env = append(env, fmt.Sprintf("COLUMNS=%d", max(20, w-4)))
+	}
+
+	name := internal.ContainerName(rc.agent.Name)
 	entrypoint := makeAbsolute(rc.agent.Run, rc.agentDir, internal.AgentMount)
 	args := internal.SandboxArgs(internal.SandboxSpec{
-		Image:    image,
-		Policy:   policy,
-		HostDir:  rc.cwd,
-		Env:      envNames(env),
-		Command:  append([]string{"sh"}, shArgs(entrypoint, rc.args)...),
-		TTY:      isatty.IsTerminal(os.Stdin.Fd()) && isatty.IsTerminal(os.Stdout.Fd()),
+		Image:   image,
+		Name:    name,
+		Policy:  policy,
+		HostDir: rc.cwd,
+		Env:     envNames(env),
+		Command: append([]string{"sh"}, shArgs(entrypoint, rc.args)...),
+		// No TTY: stdout and stderr must stay separate streams.
+		TTY:      false,
 		ReadOnly: protected,
 	})
-
-	ui.Blank()
-	ui.SandboxBox("Bac à sable", sandboxRows(rc, policy, protected))
 
 	command := exec.Command("docker", args...)
 	// Values travel through the docker client's environment (`-e NAME`), so
 	// secrets never show up in the process list.
 	command.Env = append(os.Environ(), env...)
 
-	footer := "conteneur détruit"
-	switch policy.Files {
-	case internal.FilesWrite:
-		footer += ", seul le dossier courant a pu être modifié"
-	default:
-		footer += ", aucun fichier modifié"
+	// The agent's progress (stderr) is drawn live inside the sandbox frame;
+	// its result (stdout) is printed plainly once the container is gone.
+	ui.Blank()
+	frame := ui.OpenSandbox("Bac à sable · "+rc.agent.Name, sandboxRows(rc, policy, protected))
+	frame.Section(ui.StyleHeader.Render("▶ " + rc.agent.Name + " travaille dans le conteneur"))
+	result := &cappedBuffer{max: maxResultSize}
+	command.Stdout = result
+	command.Stderr = frame
+	start := time.Now()
+	code, err := execAgent(command)
+	elapsed := formatElapsed(time.Since(start))
+	if frame.Empty() {
+		frame.Note("aucun message de progression")
 	}
-	return runAndReport(command, rc.agent.Name, footer)
+
+	title := ui.StyleHeader.Render("🗑  Session sandbox supprimée")
+	lines := []string{"conteneur " + name + " détruit, rien ne reste sur votre machine"}
+	if !internal.ContainerGone(name) {
+		title = ui.StyleError.Render("⚠  Conteneur encore présent")
+		lines = []string{"supprimez-le : docker rm -f " + name}
+	} else if policy.Files == internal.FilesWrite {
+		lines = append(lines, "seul "+displayPath(rc.cwd)+" a pu être modifié")
+	} else {
+		lines = append(lines, "aucun de vos fichiers n'a été modifié")
+	}
+
+	switch {
+	case err != nil:
+		frame.Close(title, lines, false, "impossible de lancer l'agent : "+err.Error())
+		code = 1
+	case code != 0:
+		frame.Close(title, lines, false, fmt.Sprintf("%s s'est arrêté avec le code %d (%s)", rc.agent.Name, code, elapsed))
+	default:
+		frame.Close(title, lines, true, "Terminé en "+elapsed)
+	}
+	printResult(rc.agent.Name, result)
+	ui.Blank()
+	return code
+}
+
+// maxResultSize caps the agent's result kept in memory.
+const maxResultSize = 8 << 20
+
+// cappedBuffer keeps the first max bytes written to it.
+type cappedBuffer struct {
+	bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - b.Len(); len(p) > room {
+		b.truncated = true
+		b.Buffer.Write(p[:max(0, room)])
+		return len(p), nil
+	}
+	return b.Buffer.Write(p)
+}
+
+// printResult shows what the agent wrote on stdout, outside the sandbox
+// frame: it is the answer the user ran the agent for.
+func printResult(agentName string, result *cappedBuffer) {
+	if result.Len() == 0 {
+		return
+	}
+	ui.OutputStart("résultat de " + agentName)
+	out := result.Bytes()
+	_, _ = os.Stdout.Write(out)
+	if out[len(out)-1] != '\n' {
+		fmt.Println()
+	}
+	if result.truncated {
+		ui.PrintWarning(fmt.Sprintf("Résultat tronqué à %d Mo.", maxResultSize>>20))
+	}
+	ui.OutputEnd()
 }
 
 // sandboxRows describes what the agent can reach, in the user's words.

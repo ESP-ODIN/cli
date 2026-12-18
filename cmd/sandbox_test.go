@@ -47,3 +47,15 @@ func TestRunAgent_RefusesInvalidName(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 }
+
+func TestCappedBuffer(t *testing.T) {
+	b := &cappedBuffer{max: 5}
+	for _, s := range []string{"abc", "defg", "h"} {
+		if n, err := b.Write([]byte(s)); n != len(s) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v: must not fail, the agent would see a broken pipe", s, n, err)
+		}
+	}
+	if b.String() != "abcde" || !b.truncated {
+		t.Errorf("got %q truncated=%v", b.String(), b.truncated)
+	}
+}
