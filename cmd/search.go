@@ -90,7 +90,12 @@ func printSearchResult(agent internal.Agent, installed map[string]internal.Agent
 		fmt.Println("    " + ui.StyleDesc.Render(agent.Description))
 	}
 
+	version := "aucune version publiée"
+	if agent.LatestVersion != "" {
+		version = "v" + agent.LatestVersion
+	}
 	meta := joinNonEmpty(" · ",
+		version,
 		agent.Category,
 		agent.Runtime,
 		agent.AgentType,

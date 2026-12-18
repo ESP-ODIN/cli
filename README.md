@@ -17,7 +17,7 @@ Compile `odin` dans `~/.local/bin`, qui doit être dans ton `$PATH`. À relancer
 ## Commandes
 
 ### `odin search [mot-clé]`
-Recherche des agents dans le registry (`GET /api/v1/packages/search?q=`), par nom ou description. Sans mot-clé, liste tous les agents disponibles. Les agents déjà installés sont marqués `✓ installé`, les choix officiels `★ officiel`.
+Recherche des agents dans le registry (`GET /api/v1/packages/search?q=`), par nom ou description. Sans mot-clé, liste tout le catalogue (`GET /api/v1/catalog/agents`). Chaque agent affiche sa dernière version publiée, ou `aucune version publiée` s'il n'est pas encore installable. Les agents déjà installés sont marqués `✓ installé`, les choix officiels `★ officiel`.
 
 ```sh
 odin search
@@ -25,17 +25,21 @@ odin search changelog
 ```
 
 ### `odin install <nom>`
-Installe un agent depuis le registry : clone son repo, **affiche les permissions qu'il demande et attend ton accord**, demande les clés API requises, puis construit son image isolée (si Docker tourne ; sinon au premier `run`). Refuser ne modifie rien.
+Installe un agent depuis le registry : télécharge l'archive du **commit publié**, vérifie que son **sha256** est celui enregistré par le registry (sinon l'install est refusée), n'en extrait que le dossier de l'agent (agents dans un monorepo, champ `subdir`), **affiche les permissions qu'il demande et attend ton accord**, demande les clés API requises, puis construit son image isolée (si Docker tourne ; sinon au premier `run`). Refuser ne modifie rien.
 
 ```sh
 odin install commit-helper
 odin install -y commit-helper   # accepte les permissions sans confirmation (CI, scripts)
+odin install --force commit-helper   # réinstalle même si la version publiée est déjà en place
 ```
 
-**Option** : installer directement depuis un repo GitHub (bypass registry) :
+Si l'agent est déjà installé avec le même code publié (même sha256), odin le dit et ne touche à rien. Sinon il annonce ce qu'il remplace (mise à jour `0.1.0 → 0.2.0`, installation incomplète ou faite par une ancienne version d'odin), avant les permissions.
+
+**Option** : installer directement depuis un repo GitHub (bypass registry). Le code vient alors de la branche par défaut, sans empreinte à vérifier : à réserver au développement d'un agent.
 
 ```sh
 odin install mon-agent --repo owner/repo
+odin install doc-sync --repo ESP-ODIN/agents-test/doc-sync   # agent dans un sous-dossier
 ```
 
 ### `odin list` (alias `ls`)
@@ -233,56 +237,22 @@ les mêmes contrôles. Détails dans [docs/PIPELINE.md](docs/PIPELINE.md).
 ### Gestion des clés API (`internal/keys.go`)
 Les clés API sont isolées dans `~/.odin/keys.json` (séparées du registry). Lors d'un `install`, l'agent déclare ses dépendances via `requires` dans `odin.toml` — le CLI demande uniquement les clés manquantes. Seules celles que l'agent déclare lui sont transmises à chaque `run`.
 
-### Résolution du manifest (`internal/registry.go`)
-`FetchAgentByName` appelle le backend (`GET /agents/<nom>`) pour résoudre le champ `repo`, puis fetch `odin.toml` directement depuis GitHub. Le backend n'est donc qu'un **annuaire** : il retourne `{ "repo": "owner/repo", ... }`, pas le manifest complet.
+### Installation depuis le registry (`internal/registry.go`, `internal/archive.go`)
+`odin install <nom>` lit la version dans le registry (`GET /api/v1/packages/<nom>/<version>`) : lien vers l'archive d'un commit GitHub (`repo_link`), son `sha256`, son manifest et le sous-dossier de l'agent (`subdir`). Le CLI télécharge l'archive, refuse toute archive dont l'empreinte diffère, puis n'extrait que les fichiers et dossiers du sous-dossier (liens ignorés, chemins sortant du dossier refusés, 100 Mo max). Git n'est plus nécessaire pour installer un agent.
 
 ### Exécution isolée depuis le cwd (`cmd/run.go`, `cmd/sandbox.go`, `internal/docker.go`)
 `odin run` lance l'agent dans son conteneur avec le répertoire courant de l'utilisateur monté selon ses permissions, ce qui permet à l'agent de lire (ou modifier) le repo git de l'utilisateur et rien d'autre.
 
 ---
 
-## Branchement backend — ce qui reste à faire
+## Registry
 
-Le CLI est prêt. Il manque uniquement les routes backend qui servent les agents.
+Le CLI parle au backend `marketplace` (repo `ESP-ODIN/marketplace`), par défaut sur `http://localhost:8081` : lance-le avec `make run` dans ce repo (il lui faut le `DATABASE_URL` de la base Neon dans son `.env`).
 
-### Contrat API attendu
-
-**`GET /agents`** — liste tous les agents disponibles
-```json
-[
-  {
-    "name": "commit-helper",
-    "version": "1.0.0",
-    "description": "Génère des messages de commit",
-    "repo": "ESP-ODIN/commit-helper"
-  }
-]
-```
-
-**`GET /agents/:name`** — retourne un agent par son nom
-```json
-{
-  "name": "commit-helper",
-  "version": "1.0.0",
-  "description": "Génère des messages de commit",
-  "repo": "ESP-ODIN/commit-helper"
-}
-```
-
-Le champ `repo` est **obligatoire** — c'est ce que le CLI utilise pour fetcher `odin.toml` depuis GitHub.
-
-### Fichier à modifier côté CLI
-
-| Fichier | Quoi changer |
-|---|---|
-| `internal/registry.go:16` | `RegistryURL` vaut `http://localhost:3500` par défaut — override à la compilation : `-ldflags "-X github.com/ESP-ODIN/cli/internal.RegistryURL=https://api.odin.dev"` |
-
-Rien d'autre à toucher : `FetchAgentByName` et `FetchAgentList` sont déjà câblés sur les bonnes routes.
-
-### Tester sans backend
+Pour viser un autre registry sans recompiler :
 
 ```sh
-odin install mon-agent --repo owner/repo
+ODIN_REGISTRY_URL=https://registry.exemple.dev odin search
 ```
 
-Bypasse le backend et fetch `odin.toml` directement depuis GitHub.
+L'adresse par défaut peut aussi être fixée à la compilation : `-ldflags "-X github.com/ESP-ODIN/cli/internal.RegistryURL=https://..."`.

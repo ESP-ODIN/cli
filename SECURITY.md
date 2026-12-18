@@ -37,7 +37,8 @@ odin install                       odin run
 ────────────                       ────────
 1. validation du manifest          1. validation du manifest (à nouveau)
    (nom, secrets demandés)         2. secrets : seulement requires, depuis keys.json
-2. clone dans un dossier à part    3. LLM vérifié depuis l'hôte
+2. archive du commit publié,       3. LLM vérifié depuis l'hôte
+   sha256 vérifié, extraite à part
 3. affichage des permissions       4. image reconstruite si le code a changé
    + consentement [O/n]            5. dossier courant vérifié (ni home, ni sensible)
 4. image construite par odin       6. conteneur durci + permissions du manifest
@@ -57,7 +58,7 @@ Un manifest invalide est refusé à l'install et au run.
 
 ### 2. Consentement à l'install (`cmd/install.go`)
 
-Le dépôt est cloné dans `~/.odin/agents/<name>.new`. odin affiche ensuite ce que l'agent demande (permissions, LLM, secrets mis en évidence) et attend l'accord de l'utilisateur. S'il refuse, rien n'est modifié et une installation existante reste intacte. Sans terminal, l'install est refusée sauf avec `--yes`.
+odin télécharge l'archive du commit publié dans le registry et vérifie que son sha256 est celui enregistré à la publication : un créateur ne peut pas changer le code d'une version après coup, et une archive altérée en route est refusée avant toute extraction. Seul le dossier de l'agent (`subdir`) est extrait dans `~/.odin/agents/<name>.new` : fichiers et dossiers uniquement (liens ignorés), chemins sortant du dossier refusés, 100 Mo maximum. Avec `--repo` (développement), le code vient de la branche par défaut sans empreinte, et odin le signale. Une version pas encore validée par la revue de la marketplace est signalée aussi. odin affiche ensuite ce que l'agent demande (permissions, LLM, secrets mis en évidence) et attend l'accord de l'utilisateur. S'il refuse, rien n'est modifié et une installation existante reste intacte. Sans terminal, l'install est refusée sauf avec `--yes`.
 
 ### 3. Image construite par odin (`internal/docker.go`)
 
@@ -162,7 +163,7 @@ Connus, assumés pour l'instant, et classés du plus au moins important.
 1. **Proxy LLM** (risques 5, 6, 7) : odin relaie les appels LLM ; la clé ne quitte pas l'hôte ; un agent `llm = true` sans `internet` n'a accès qu'au LLM.
 2. **Fichiers modifiés en fin de run**, pour repérer une modification inattendue avant de committer.
 3. **Timeout** et ressources déclarables dans le manifest (avec plafond), affichés au consentement.
-4. **Côté registry** : analyse automatique et revue des agents publiés, versions signées et immuables, nouveau consentement si une mise à jour demande plus de permissions. Le bac à sable limite les dégâts ; il ne remplace pas le contrôle à l'entrée.
+4. **Côté registry** : analyse automatique et revue des agents publiés, versions signées (l'immuabilité est déjà vérifiée par le sha256 du commit publié), nouveau consentement si une mise à jour demande plus de permissions. Le bac à sable limite les dégâts ; il ne remplace pas le contrôle à l'entrée.
 
 ## Vérifier soi-même
 
