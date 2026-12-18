@@ -39,6 +39,11 @@ func ensureImage(agent internal.Agent, agentDir string) (string, bool) {
 		ui.Check("Image", image+" · à jour")
 		return image, true
 	}
+	if dryRun {
+		// Building runs the dependencies' install scripts: not in a dry run.
+		ui.Check("Image", image+" · sera construite au premier run")
+		return image, true
+	}
 
 	start := time.Now()
 	err = ui.RunWithSpinner("Construction de l'image isolée ("+lang+" + dépendances)…", func() error {
@@ -79,6 +84,13 @@ func runSandboxed(rc runContext) int {
 		protected = internal.ProtectedPaths(rc.cwd)
 	}
 
+	entrypoint := makeAbsolute(rc.agent.Run, rc.agentDir, internal.AgentMount)
+	if dryRun {
+		ui.Blank()
+		ui.SandboxBox("Bac à sable · "+rc.agent.Name, sandboxRows(rc, policy, protected))
+		return endDryRun(entrypoint, rc.args)
+	}
+
 	env := append([]string{}, rc.env...)
 	env = append(env, "ODIN_RUNTIME=docker", "ODIN_AGENT_DIR="+internal.AgentMount)
 	if rc.llm != nil {
@@ -94,7 +106,6 @@ func runSandboxed(rc runContext) int {
 	}
 
 	name := internal.ContainerName(rc.agent.Name)
-	entrypoint := makeAbsolute(rc.agent.Run, rc.agentDir, internal.AgentMount)
 	args := internal.SandboxArgs(internal.SandboxSpec{
 		Image:   image,
 		Name:    name,
