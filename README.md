@@ -86,6 +86,7 @@ odin config show                                      # config + état (Ollama j
 Plafonne ce que **chaque run** peut consommer en LLM (voir [Plafond LLM](#plafond-llm)). `0` retire un plafond.
 
 ```sh
+odin config budget                        # menu interactif
 odin config budget --max-tokens 50000
 odin config budget --max-cost 0.50        # dollars, via OpenRouter
 odin run --max-tokens 10000 doc-sync      # pour un seul run

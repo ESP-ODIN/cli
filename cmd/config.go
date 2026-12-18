@@ -3,7 +3,9 @@ package cmd
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/ESP-ODIN/cli/internal"
@@ -72,36 +74,103 @@ var configBudgetCmd = &cobra.Command{
 	Short: "Plafonne ce que chaque run peut consommer en LLM",
 	Long: "Plafonne les tokens et le coût LLM de chaque `odin run`. Au plafond, odin\n" +
 		"refuse les appels suivants de l'agent. 0 retire un plafond.\n" +
+		"Sans option, la configuration est interactive.\n" +
 		"Le coût vient d'OpenRouter ; avec Ollama, seul le plafond de tokens compte.",
-	Example: "  odin config budget --max-tokens 50000\n" +
+	Example: "  odin config budget\n" +
+		"  odin config budget --max-tokens 50000\n" +
 		"  odin config budget --max-cost 0.50\n" +
 		"  odin config budget --max-tokens 0",
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		tokens, cost := cmd.Flags().Changed("max-tokens"), cmd.Flags().Changed("max-cost")
-		if !tokens && !cost {
-			return fmt.Errorf("précisez --max-tokens et/ou --max-cost")
+	Run: func(cmd *cobra.Command, args []string) {
+		if err := configureBudget(cmd); err != nil {
+			ui.Blank()
+			ui.PrintError(err.Error())
+			ui.Blank()
+			os.Exit(1)
 		}
-		cfg := internal.LoadConfig()
-		if cfg.LLM == nil {
-			cfg.LLM = &internal.LLMConfig{}
-		}
-		if tokens {
-			cfg.LLM.MaxTokens, _ = cmd.Flags().GetInt("max-tokens") // type garanti par init
-		}
-		if cost {
-			cfg.LLM.MaxCost, _ = cmd.Flags().GetFloat64("max-cost") // type garanti par init
-		}
-		if err := cfg.LLM.Budget().Validate(); err != nil {
-			return err
-		}
-		if err := internal.SaveConfig(cfg); err != nil {
-			return fmt.Errorf("sauvegarde de la configuration : %w", err)
-		}
-		ui.PrintSuccess("Budget LLM : " + budgetSummary(cfg.LLM.Budget(), cfg.LLM.Provider))
-		return nil
 	},
 }
+
+func configureBudget(cmd *cobra.Command) error {
+	cfg := internal.LoadConfig()
+	if cfg.LLM == nil {
+		cfg.LLM = &internal.LLMConfig{}
+	}
+	tokens, cost := cmd.Flags().Changed("max-tokens"), cmd.Flags().Changed("max-cost")
+	if tokens {
+		cfg.LLM.MaxTokens, _ = cmd.Flags().GetInt("max-tokens") // type garanti par init
+	}
+	if cost {
+		cfg.LLM.MaxCost, _ = cmd.Flags().GetFloat64("max-cost") // type garanti par init
+	}
+	if !tokens && !cost {
+		if err := promptBudget(bufio.NewReader(os.Stdin), cfg.LLM); err != nil {
+			return err
+		}
+	}
+	if err := cfg.LLM.Budget().Validate(); err != nil {
+		return err
+	}
+	if err := internal.SaveConfig(cfg); err != nil {
+		return fmt.Errorf("sauvegarde de la configuration : %w", err)
+	}
+	summary := "aucun plafond"
+	if cfg.LLM.Budget().Limited() {
+		summary = budgetSummary(cfg.LLM.Budget(), cfg.LLM.Provider)
+	}
+	ui.PrintSuccess("Budget LLM enregistré : " + summary)
+	ui.Blank()
+	return nil
+}
+
+// promptBudget lets the user pick which limit to change, then its value.
+func promptBudget(in *bufio.Reader, llm *internal.LLMConfig) error {
+	tokens, cost := "sans plafond", "sans plafond"
+	if llm.MaxTokens > 0 {
+		tokens = internal.FormatCount(llm.MaxTokens)
+	}
+	if llm.MaxCost > 0 {
+		cost = internal.FormatCost(llm.MaxCost)
+	}
+
+	ui.Blank()
+	fmt.Println("  " + ui.StyleHeader.Render("Budget LLM de chaque run"))
+	ui.Blank()
+	fmt.Println("  1) " + ui.StyleAccent.Render("Tokens") + ui.StyleMuted.Render("   actuel : "+tokens))
+	fmt.Println("  2) " + ui.StyleAccent.Render("Coût") + ui.StyleMuted.Render("     actuel : "+cost+" · OpenRouter seulement, Ollama est gratuit"))
+	fmt.Println("  3) " + ui.StyleAccent.Render("Retirer tous les plafonds"))
+	ui.Blank()
+
+	def := "1"
+	if llm.Provider == internal.ProviderOpenRouter {
+		def = "2"
+	}
+	switch ask(in, "Choix", def) {
+	case "1":
+		answer := ask(in, "Tokens max par run (0 = sans plafond)", fmt.Sprint(llm.MaxTokens))
+		v, err := strconv.Atoi(removeSpaces(answer))
+		if err != nil {
+			return fmt.Errorf("nombre de tokens invalide : %q (exemple : 50000)", answer)
+		}
+		llm.MaxTokens = v
+	case "2":
+		answer := ask(in, "Coût max par run en dollars (0 = sans plafond)", strconv.FormatFloat(llm.MaxCost, 'f', -1, 64))
+		v, err := strconv.ParseFloat(strings.Replace(removeSpaces(answer), ",", ".", 1), 64)
+		if err != nil || math.IsInf(v, 0) {
+			return fmt.Errorf("coût invalide : %q (exemple : 0,50)", answer)
+		}
+		llm.MaxCost = v
+	case "3":
+		llm.MaxTokens, llm.MaxCost = 0, 0
+	default:
+		return fmt.Errorf("choix invalide (1, 2 ou 3)")
+	}
+	ui.Blank()
+	return nil
+}
+
+// removeSpaces accepts numbers typed as "50 000".
+func removeSpaces(s string) string { return strings.Join(strings.Fields(s), "") }
 
 var configShowCmd = &cobra.Command{
 	Use:   "show",
